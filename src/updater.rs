@@ -2,13 +2,18 @@
 //!
 //! The app asks the GitHub API for the latest release of `GITHUB_REPO`; when
 //! its tag is newer than `APP_VERSION`, the UI shows an "Update to vX" pill in
-//! the footer. Clicking it downloads the `DR1XXCode-Setup.exe` asset from the
-//! release and launches the installer in silent mode, which replaces the
-//! running install in place.
+//! the footer. Clicking it downloads the release asset for the current OS:
+//!
+//! * Windows — `DR1XXCode-Setup.exe`, launched in silent mode (`--silent`);
+//! * Linux   — `DR1XXCode-Linux-x86_64.tar.gz` (or the source installer
+//!   `DR1XXCode-Linux-Installer.tar.gz`), unpacked and installed by its
+//!   `install.sh --silent --update`;
+//! * macOS   — `DR1XXCode-macOS-Installer.tar.gz`, unpacked and installed by
+//!   its `install.sh --silent --update`.
 
 use serde_json::Value;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Current application version (must match assets/DR1XXCode.rc, installer and Cargo.toml).
@@ -23,7 +28,7 @@ pub struct UpdateInfo {
     pub latest: Option<String>,
     /// Release tag (e.g. "v1.1.0").
     pub tag: String,
-    /// Direct download URL of the Setup asset, when present.
+    /// Direct download URL of the installer asset for this OS, when present.
     pub url: Option<String>,
     /// True when the latest release is newer than `APP_VERSION`.
     pub newer: bool,
@@ -66,6 +71,106 @@ fn normalize_tag(tag: &str) -> String {
     }
 }
 
+/// Release asset names valid for the current platform, most preferred first.
+pub fn platform_assets() -> Vec<&'static str> {
+    #[cfg(windows)]
+    {
+        vec!["DR1XXCode-Setup.exe"]
+    }
+    #[cfg(target_os = "macos")]
+    {
+        match std::env::consts::ARCH {
+            "aarch64" => vec![
+                "DR1XXCode-macOS-arm64.tar.gz",
+                "DR1XXCode-macOS-Installer.tar.gz",
+                "DR1XXCode-macOS.tar.gz",
+            ],
+            _ => vec![
+                "DR1XXCode-macOS-x86_64.tar.gz",
+                "DR1XXCode-macOS-Installer.tar.gz",
+                "DR1XXCode-macOS.tar.gz",
+            ],
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        match std::env::consts::ARCH {
+            "aarch64" => vec![
+                "DR1XXCode-Linux-aarch64.tar.gz",
+                "DR1XXCode-Linux-arm64.tar.gz",
+                "DR1XXCode-Linux-Installer.tar.gz",
+            ],
+            _ => vec![
+                "DR1XXCode-Linux-x86_64.tar.gz",
+                "DR1XXCode-Linux-Installer.tar.gz",
+                "DR1XXCode-Linux.tar.gz",
+            ],
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        vec![]
+    }
+}
+
+fn asset_url(a: &Value) -> Option<String> {
+    a.get("browser_download_url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+}
+
+/// Pick the download URL of the installer asset that fits the current OS.
+fn pick_asset(assets: &[Value]) -> Option<String> {
+    let names: Vec<(&str, Option<String>)> = assets
+        .iter()
+        .map(|a| {
+            (
+                a.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                asset_url(a),
+            )
+        })
+        .collect();
+    for wanted in platform_assets() {
+        if let Some((_, url)) = names.iter().find(|(n, _)| *n == wanted) {
+            if url.is_some() {
+                return url.clone();
+            }
+        }
+    }
+    // Fuzzy fallback if the publisher renamed the asset.
+    #[cfg(windows)]
+    {
+        let lower = |s: &str| s.to_lowercase();
+        for (n, url) in &names {
+            let l = lower(n);
+            if l.ends_with(".exe") && l.contains("setup") {
+                return url.clone();
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for (n, url) in &names {
+            let l = n.to_lowercase();
+            if l.contains("macos") || l.contains("darwin") {
+                return url.clone();
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for (n, url) in &names {
+            let l = n.to_lowercase();
+            if l.contains("linux") && l.contains("installer") {
+                return url.clone();
+            }
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    let _ = &names;
+    None
+}
+
 /// Ask GitHub for the latest public release and decide whether it is newer.
 pub fn fetch_latest() -> UpdateInfo {
     // Test hook: pretend a specific release tag is the latest (used to verify
@@ -79,11 +184,12 @@ pub fn fetch_latest() -> UpdateInfo {
         if let Some(t) = &override_tag {
             let tag = normalize_tag(t);
             let latest = tag.trim_start_matches(['v', 'V']).to_string();
+            let asset = platform_assets()
+                .first()
+                .copied()
+                .unwrap_or("DR1XXCode-Setup.exe");
             return UpdateInfo {
-                url: Some(format!(
-                    "{}/download/{}/DR1XXCode-Setup.exe",
-                    RELEASES_PAGE, tag
-                )),
+                url: Some(format!("{}/download/{}/{}", RELEASES_PAGE, tag, asset)),
                 latest: Some(latest),
                 tag,
                 newer: true,
@@ -134,35 +240,21 @@ pub fn fetch_latest() -> UpdateInfo {
         .unwrap_or("")
         .trim()
         .to_string();
-    if tag.is_empty() {
+    if tag.is_empty() && override_tag.is_none() {
         info.error = Some("В последнем релизе нет тега версии.".to_string());
         return info;
     }
     let mut url: Option<String> = None;
     if let Some(assets) = val.get("assets").and_then(|v| v.as_array()) {
-        // Prefer the canonical Setup asset name, otherwise any *Setup*.exe.
-        for a in assets {
-            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            let lower = name.to_lowercase();
-            if lower.ends_with(".exe") && lower.contains("setup") {
-                let u = a
-                    .get("browser_download_url")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
-                if name == "DR1XXCode-Setup.exe" {
-                    url = u;
-                    break;
-                }
-                if url.is_none() {
-                    url = u;
-                }
-            }
-        }
+        url = pick_asset(assets);
     }
     let mut has_override = false;
     if let Some(fake) = &override_tag {
         tag = fake.clone();
         has_override = true;
+    }
+    if tag.is_empty() {
+        tag = "0.0.0".to_string();
     }
     let latest = tag.trim_start_matches(['v', 'V']).to_string();
     info.newer = is_newer(&latest, APP_VERSION) || has_override;
@@ -172,6 +264,14 @@ pub fn fetch_latest() -> UpdateInfo {
     info
 }
 
+fn temp_suffix() -> &'static str {
+    if cfg!(windows) {
+        "exe"
+    } else {
+        "tar.gz"
+    }
+}
+
 /// Local path for the downloaded installer of a given version tag.
 pub fn installer_path(tag: &str) -> PathBuf {
     let clean: String = tag
@@ -179,7 +279,7 @@ pub fn installer_path(tag: &str) -> PathBuf {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
         .collect();
-    std::env::temp_dir().join(format!("DR1XXCode-Setup-{}.exe", clean))
+    std::env::temp_dir().join(format!("DR1XXCode-installer-{}.{}", clean, temp_suffix()))
 }
 
 /// Download the installer asset into `dest`, reporting integer progress 0..=100.
@@ -196,7 +296,9 @@ pub fn download(url: &str, dest: &PathBuf, mut progress: impl FnMut(u8)) -> Resu
     if let Some(dir) = dest.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = dest.with_extension("exe.part");
+    let mut tmp_os = dest.as_os_str().to_os_string();
+    tmp_os.push(".part");
+    let tmp = PathBuf::from(tmp_os);
     let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
     let mut buf = [0u8; 64 * 1024];
     let mut done: u64 = 0;
@@ -222,9 +324,103 @@ pub fn download(url: &str, dest: &PathBuf, mut progress: impl FnMut(u8)) -> Resu
         let _ = std::fs::remove_file(&tmp);
         return Err("сервер вернул пустой файл".to_string());
     }
+    let _ = std::fs::remove_file(dest);
     std::fs::rename(&tmp, dest).map_err(|e| e.to_string())?;
     if last_pct < 100 {
         progress(100);
     }
     Ok(done)
+}
+
+/// Start the downloaded installer in the background.
+///
+/// * Windows: `DR1XXCode-Setup.exe --silent`.
+/// * Linux / macOS: unpack the `.tar.gz` installer into a temp folder and run
+///   its `install.sh --silent --update` in the background (the script writes a
+///   log and relaunches DR1XXCode when done).
+pub fn launch_installer(archive: &Path, version: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _ = version;
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new(archive)
+            .arg("--silent")
+            .creation_flags(0x0800_0000)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Не удалось запустить установщик: {e}"))
+    }
+    #[cfg(unix)]
+    {
+        let clean: String = version
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-')
+            .collect();
+        let dir = std::env::temp_dir().join(format!("DR1XXCode-update-{}", clean));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку: {e}"))?;
+        let status = std::process::Command::new("tar")
+            .arg("-xzf")
+            .arg(archive)
+            .arg("-C")
+            .arg(&dir)
+            .status()
+            .map_err(|e| format!("Не удалось распаковать установщик (tar): {e}"))?;
+        if !status.success() {
+            return Err("Не удалось распаковать архив установщика.".to_string());
+        }
+        let script = find_install_script(&dir)
+            .ok_or_else(|| "В архиве обновления нет install.sh.".to_string())?;
+        let parent = script
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| dir.clone());
+        let log_path = std::env::temp_dir().join("DR1XXCode-update.log");
+        let log = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
+            .ok();
+        let mut cmd = std::process::Command::new("/bin/bash");
+        cmd.arg(&script)
+            .arg("--silent")
+            .arg("--update")
+            .current_dir(&parent)
+            .stdin(std::process::Stdio::null())
+            .stdout(
+                log.as_ref()
+                    .and_then(|f| f.try_clone().ok())
+                    .map(std::process::Stdio::from)
+                    .unwrap_or_else(std::process::Stdio::null),
+            )
+            .stderr(
+                log.as_ref()
+                    .and_then(|f| f.try_clone().ok())
+                    .map(std::process::Stdio::from)
+                    .unwrap_or_else(std::process::Stdio::null),
+            );
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Не удалось запустить install.sh: {e}"))
+    }
+}
+
+/// Locate `install.sh` inside an extracted installer archive (root or 1 level deep).
+#[cfg(unix)]
+fn find_install_script(dir: &Path) -> Option<PathBuf> {
+    let direct = dir.join("install.sh");
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let entries = std::fs::read_dir(dir).ok()?;
+    for e in entries.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            let cand = p.join("install.sh");
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
 }

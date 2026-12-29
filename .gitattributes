@@ -1,0 +1,6 @@
+# Unix installer scripts must keep LF line endings on every checkout.
+*.sh text eol=lf
+*.command text eol=lf
+*.desktop text eol=lf
+*.plist text eol=lf
+*.py text eol=lf

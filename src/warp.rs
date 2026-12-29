@@ -46,6 +46,18 @@ pub fn now_ms() -> u64 {
 }
 
 pub fn state_dir() -> PathBuf {
+    if !cfg!(windows) {
+        // Linux / macOS: follow the XDG base directory spec so WARP profiles,
+        // the used-IP ledger and shield-mode.json live next to appearance.json.
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = base.join("DR1XXCode");
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
@@ -167,28 +179,44 @@ fn env_dir(key: &str) -> Option<PathBuf> {
 }
 
 pub fn find_wireproxy() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("OLLIECODE_WIREPROXY_BIN") {
-        let pb = PathBuf::from(p);
-        if pb.is_file() {
-            return Some(pb);
+    for key in ["OLLIECODE_WIREPROXY_BIN", "DR1XXCODE_WIREPROXY_BIN"] {
+        if let Ok(p) = std::env::var(key) {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                return Some(pb);
+            }
         }
     }
+    let names: &[&str] = if cfg!(windows) {
+        &["wireproxy.exe"]
+    } else {
+        &["wireproxy"]
+    };
     let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         let local = PathBuf::from(local);
-        for app in ["olliEcode Free", "OllieEcode Free", "OpenCode Infinite Rune"] {
-            candidates.push(local.join("Programs").join(app).join("deps/wireproxy/wireproxy.exe"));
-            candidates.push(local.join("Programs").join(app).join("resources/bin/wireproxy.exe"));
-            candidates.push(local.join("Programs").join(app).join("resources/deps/wireproxy/wireproxy.exe"));
+        for app in ["DR1XXCode", "olliEcode Free", "OllieEcode Free", "OpenCode Infinite Rune"] {
+            for n in names {
+                candidates.push(local.join("Programs").join(app).join("deps/wireproxy").join(n));
+                candidates.push(local.join("Programs").join(app).join("resources/bin").join(n));
+                candidates.push(local.join("Programs").join(app).join("resources/wireproxy").join(n));
+                candidates.push(local.join("Programs").join(app).join("resources").join(n));
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
         let mut dir = exe.parent().map(|p| p.to_path_buf());
         for _ in 0..6 {
             if let Some(d) = dir {
-                candidates.push(d.join("deps/wireproxy/wireproxy.exe"));
-                candidates.push(d.join("resources/bin/wireproxy.exe"));
-                candidates.push(d.join("wireproxy.exe"));
+                for n in names {
+                    candidates.push(d.join("deps/wireproxy").join(n));
+                    candidates.push(d.join("deps").join(n));
+                    candidates.push(d.join("resources/bin").join(n));
+                    candidates.push(d.join("resources").join(n));
+                    candidates.push(d.join(n));
+                }
+                // macOS bundle layout: DR1XXCode.app/Contents/MacOS/DR1XXCode
+                candidates.push(d.join("Resources").join("wireproxy"));
                 dir = d.parent().map(|p| p.to_path_buf());
             } else {
                 break;
@@ -197,7 +225,22 @@ pub fn find_wireproxy() -> Option<PathBuf> {
     }
     if let Ok(path) = std::env::var("PATH") {
         for d in std::env::split_paths(&path) {
-            candidates.push(d.join("wireproxy.exe"));
+            for n in names {
+                candidates.push(d.join(n));
+            }
+        }
+    }
+    if !cfg!(windows) {
+        for d in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"] {
+            for n in names {
+                candidates.push(PathBuf::from(d).join(n));
+            }
+        }
+        if let Some(home) = env_dir("HOME") {
+            for n in names {
+                candidates.push(home.join(".local/bin").join(n));
+                candidates.push(home.join(".local/opt/DR1XXCode").join(n));
+            }
         }
     }
     candidates.into_iter().find(|p| p.is_file())
@@ -421,7 +464,11 @@ pub fn start_tunnel(
         return Err("Профиль WARP неполный".to_string());
     }
     let wp = find_wireproxy().ok_or_else(|| {
-        "wireproxy.exe не найден. Установите olliEcode Free / OpenCode Infinite Rune или положите wireproxy.exe в deps\\wireproxy рядом с DR1XXCode.exe".to_string()
+        if cfg!(windows) {
+            "wireproxy.exe не найден. Установите olliEcode Free / OpenCode Infinite Rune или положите wireproxy.exe в deps\\wireproxy рядом с DR1XXCode.exe".to_string()
+        } else {
+            "wireproxy не найден. Установите его в PATH (например, ~/.local/bin/wireproxy) или укажите DR1XXCODE_WIREPROXY_BIN".to_string()
+        }
     })?;
     let dir = state_dir();
     let conf_path = dir.join(format!("{prefix}.conf"));

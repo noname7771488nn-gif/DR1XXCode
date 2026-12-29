@@ -11,13 +11,26 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
-reqwest = { version = "0.12", features = ["blocking", "json", "socks"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 getrandom = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+# Windows uses the system TLS stack (schannel) — no C toolchain needed.
+[target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.12", features = ["blocking", "json", "socks"] }
+
+# Linux / macOS use rustls (no OpenSSL headers/libs needed to build).
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "socks", "rustls-tls"] }
+
+# Linux/BSD: enable X11 + Wayland backends for winit. Both are loaded with
+# dlopen (wayland-dlopen / x11-dl), so no X11/Wayland dev packages are needed.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland-dlopen"] }
 
 [profile.release]
 opt-level = 2

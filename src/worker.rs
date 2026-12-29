@@ -1256,33 +1256,14 @@ impl Worker {
                     match updater::download(&url, &dest, |p| {
                         let _ = ptx.send(Evt::UpdateProgress(p));
                     }) {
-                        Ok(_) => {
-                            #[cfg(windows)]
-                            {
-                                use std::os::windows::process::CommandExt;
-                                match std::process::Command::new(&dest)
-                                    .arg("--silent")
-                                    .creation_flags(0x0800_0000)
-                                    .spawn()
-                                {
-                                    Ok(_) => {
-                                        let _ = tx.send(Evt::UpdateReady { version });
-                                    }
-                                    Err(e) => {
-                                        let _ = tx.send(Evt::UpdateError(format!(
-                                            "Не удалось запустить установщик: {e}"
-                                        )));
-                                    }
-                                }
+                        Ok(_) => match updater::launch_installer(&dest, &version) {
+                            Ok(_) => {
+                                let _ = tx.send(Evt::UpdateReady { version });
                             }
-                            #[cfg(not(windows))]
-                            {
-                                let _ = (&dest, &version);
-                                let _ = tx.send(Evt::UpdateError(
-                                    "Автообновление доступно в Windows-версии — скачайте сборку для вашей ОС со страницы релизов.".to_string(),
-                                ));
+                            Err(e) => {
+                                let _ = tx.send(Evt::UpdateError(e));
                             }
-                        }
+                        },
                         Err(e) => {
                             let _ = tx.send(Evt::UpdateError(format!(
                                 "Не удалось скачать обновление: {e}"

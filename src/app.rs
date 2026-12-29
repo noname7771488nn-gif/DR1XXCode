@@ -121,8 +121,8 @@ fn slate_theme() -> Theme {
         id: "slate",
         label: "Slate",
         tagline: "Blue-grey balance",
-        page_bg: Color32::from_rgb(0x1f, 0x28, 0x2e),
-        bg: Color32::from_rgb(0x19, 0x22, 0x2a),
+        page_bg: Color32::from_rgb(0x1e, 0x27, 0x2f),
+        bg: Color32::from_rgb(0x18, 0x20, 0x26),
         panel: Color32::from_rgb(0x24, 0x2e, 0x36),
         card: Color32::from_rgb(0x24, 0x2e, 0x36),
         card2: Color32::from_rgb(0x2a, 0x35, 0x3e),
@@ -133,8 +133,8 @@ fn slate_theme() -> Theme {
         text_muted: Color32::from_rgb(0xc1, 0xc9, 0xd0),
         text_faint: Color32::from_rgb(0xae, 0xb8, 0xc0),
         meta_gray: Color32::from_rgb(0x8e, 0x99, 0xa3),
-        accent: Color32::from_rgb(0xa9, 0xd6, 0xe2),
-        accent_hover: Color32::from_rgb(0xc0, 0xe4, 0xee),
+        accent: Color32::from_rgb(0xa5, 0xd2, 0xdd),
+        accent_hover: Color32::from_rgb(0xbc, 0xe2, 0xec),
         on_accent: Color32::from_rgb(0x0c, 0x16, 0x1d),
         interactive: Color32::from_rgb(0x9b, 0xe3, 0xf5),
         tab_active_bg: Color32::from_rgb(0x33, 0x40, 0x4a),
@@ -183,25 +183,50 @@ pub fn themes() -> &'static [Theme] {
                 "aurora",
                 "Aurora",
                 "Indigo and violet",
-                Color32::from_rgb(0x14, 0x13, 0x26),
-                Color32::from_rgb(0x19, 0x18, 0x30),
-                Color32::from_rgb(0xbc, 0xaa, 0xff),
+                Color32::from_rgb(0x14, 0x13, 0x24),
+                Color32::from_rgb(0x10, 0x10, 0x1c),
+                Color32::from_rgb(0xb6, 0xa4, 0xff),
             ),
             theme_seed(
                 "phosphor",
                 "Phosphor",
                 "Deep green calm",
-                Color32::from_rgb(0x0d, 0x17, 0x12),
-                Color32::from_rgb(0x11, 0x1e, 0x18),
-                Color32::from_rgb(0x8e, 0xe0, 0xb0),
+                Color32::from_rgb(0x0d, 0x19, 0x12),
+                Color32::from_rgb(0x0b, 0x16, 0x0f),
+                Color32::from_rgb(0x91, 0xe9, 0xa3),
             ),
             theme_seed(
                 "midnight",
                 "Midnight",
                 "Ink blue and ice",
-                Color32::from_rgb(0x0a, 0x12, 0x1a),
-                Color32::from_rgb(0x0f, 0x1a, 0x24),
-                Color32::from_rgb(0x7c, 0xc7, 0xf0),
+                Color32::from_rgb(0x10, 0x1b, 0x2e),
+                Color32::from_rgb(0x0c, 0x15, 0x25),
+                Color32::from_rgb(0x8f, 0xb8, 0xff),
+            ),
+            // New in the Shield Protocol 2.1 update: Graphite, Neon, Obsidian.
+            theme_seed(
+                "graphite",
+                "Graphite",
+                "Neutral charcoal",
+                Color32::from_rgb(0x19, 0x1a, 0x1d),
+                Color32::from_rgb(0x14, 0x15, 0x17),
+                Color32::from_rgb(0xd4, 0xd6, 0xdc),
+            ),
+            theme_seed(
+                "neon",
+                "Neon",
+                "Electric magenta",
+                Color32::from_rgb(0x1d, 0x12, 0x26),
+                Color32::from_rgb(0x17, 0x0e, 0x1e),
+                Color32::from_rgb(0xf6, 0xa2, 0xe1),
+            ),
+            theme_seed(
+                "obsidian",
+                "Obsidian",
+                "Black and bone",
+                Color32::from_rgb(0x16, 0x17, 0x19),
+                Color32::from_rgb(0x10, 0x11, 0x12),
+                Color32::from_rgb(0xec, 0xe5, 0xdb),
             ),
         ]
     })
@@ -337,6 +362,9 @@ struct AppPrefs {
     star: bool,
     sounds: bool,
     motion: bool,
+    /// Companion crystal color (Sapphire, Ruby, Diamond, ...). Extracted from
+    /// the Shield Protocol 2.1 "Star, sounds & motion" settings.
+    star_color: String,
 }
 
 impl Default for AppPrefs {
@@ -346,8 +374,34 @@ impl Default for AppPrefs {
             star: true,
             sounds: true,
             motion: true,
+            star_color: "sapphire".to_string(),
         }
     }
+}
+
+/// Star pet colors from the update: (id, Russian label, suggested theme, glow).
+/// `sapphire` has no theme suggestion (it unlocks the Midnight easter egg).
+const STAR_COLORS: &[(&str, &str, &str, u32)] = &[
+    ("sapphire", "Сапфир", "", 0x3a66ff),
+    ("ruby", "Рубин", "oxblood", 0xff3d6e),
+    ("diamond", "Алмаз", "slate", 0xa9c6ff),
+    ("amethyst", "Аметист", "aurora", 0xa855f7),
+    ("gold", "Золото", "espresso", 0xfbbf24),
+    ("emerald", "Изумруд", "phosphor", 0x2bd98a),
+    ("magenta", "Маджента", "neon", 0xf45bd6),
+    ("onyx", "Оникс", "obsidian", 0x7f8bc4),
+];
+
+fn star_color_entry(id: &str) -> &'static (&'static str, &'static str, &'static str, u32) {
+    STAR_COLORS
+        .iter()
+        .find(|c| c.0 == id)
+        .unwrap_or(&STAR_COLORS[0])
+}
+
+fn star_color_tint(id: &str) -> Color32 {
+    let hex = star_color_entry(id).3;
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
 fn app_data_dir() -> std::path::PathBuf {
@@ -364,6 +418,16 @@ fn app_data_dir() -> std::path::PathBuf {
 
 fn appearance_path() -> std::path::PathBuf {
     app_data_dir().join("appearance.json")
+}
+
+/// Human-readable data folder for UI hints (Windows: %APPDATA%\DR1XXCode,
+/// Linux/macOS: ~/.config/DR1XXCode).
+fn data_dir_display() -> String {
+    if cfg!(windows) {
+        "%APPDATA%\\DR1XXCode".to_string()
+    } else {
+        "~/.config/DR1XXCode".to_string()
+    }
 }
 
 fn load_prefs() -> AppPrefs {
@@ -388,6 +452,11 @@ fn load_prefs() -> AppPrefs {
     if let Some(b) = v.get("motion").and_then(|x| x.as_bool()) {
         p.motion = b;
     }
+    if let Some(c) = v.get("star_color").and_then(|x| x.as_str()) {
+        if STAR_COLORS.iter().any(|s| s.0 == c) {
+            p.star_color = c.to_string();
+        }
+    }
     p
 }
 
@@ -401,6 +470,7 @@ fn save_prefs(p: &AppPrefs) {
         "star": p.star,
         "sounds": p.sounds,
         "motion": p.motion,
+        "star_color": p.star_color,
     });
     let _ = std::fs::write(
         &path,
@@ -3910,11 +3980,9 @@ impl App {
                                 "Скачиваю DR1XXCode {ver} с GitHub Releases…"
                             ));
                         } else {
-                            self.update_error =
-                                Some("В релизе нет установщика DR1XXCode-Setup.exe.".to_string());
-                            self.show_toast(
-                                "В релизе нет установщика DR1XXCode-Setup.exe.".to_string(),
-                            );
+                            let msg = "В релизе нет установщика для вашей ОС.".to_string();
+                            self.update_error = Some(msg.clone());
+                            self.show_toast(msg);
                         }
                     }
                     xr = upd_rect.left() - gap;
@@ -8598,7 +8666,10 @@ impl App {
                 });
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("WARP Direct: профиль и лог в %APPDATA%\\DR1XXCode, порт 40110+")
+                    RichText::new(format!(
+                        "WARP Direct: профиль и лог в {}, порт 40110+",
+                        data_dir_display()
+                    ))
                         .size(10.5)
                         .color(text_faint()),
                 );
@@ -8885,7 +8956,10 @@ impl App {
                 }
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("WARP Direct V2: отдельные профиль, порт 40130+ и список использованных IP в %APPDATA%\\DR1XXCode")
+                    RichText::new(format!(
+                        "WARP Direct V2: отдельные профиль, порт 40130+ и список использованных IP в {}",
+                        data_dir_display()
+                    ))
                         .size(10.5)
                         .color(text_faint()),
                 );
@@ -9100,12 +9174,16 @@ fn star_answer(input: &str, idx: &mut usize) -> String {
         return "Я подсказываю по DR1XXCode: как сменить тему, где включить щит, как работает WARP Direct V2 и когда ждать обновление. Ещё я умею мерцать, если включена анимация."
             .to_string();
     }
+    if has(&["цвет звёзд", "цвет звезд", "кристалл", "рубин", "сапфир", "аметист", "оникс"]) {
+        return "Цвет звёздочки выбирается в поповере «Звёздочка, звуки и анимация»: Сапфир, Рубин, Алмаз, Аметист, Золото, Изумруд, Маджента и Оникс. Каждый цвет подсказывает тему: Рубин → Oxblood, Изумруд → Phosphor, Аметист → Aurora, Золото → Espresso, Маджента → Neon, Оникс → Obsidian."
+            .to_string();
+    }
     if has(&["тем", "appearance", "оформлен", "палитр", "цвет"]) {
-        return "Темы меняются кнопкой Appearance в футере: Slate, Espresso, Oxblood, Aurora, Phosphor и Midnight. Выбор сохраняется в appearance.json и применяется сразу."
+        return "Темы меняются кнопкой Appearance в футере: Slate, Espresso, Oxblood, Aurora, Phosphor, Midnight, Graphite, Neon и Obsidian. Выбор сохраняется в appearance.json и применяется сразу."
             .to_string();
     }
     if has(&["обнов", "update", "верси", "github", "релиз"]) {
-        return "DR1XXCode сам проверяет GitHub Releases. Если вышла новая версия, в футере появится пилюля «Update to v…» — она скачает DR1XXCode-Setup.exe и запустит тихую установку."
+        return "DR1XXCode сам проверяет GitHub Releases. Если вышла новая версия, в футере появится пилюля «Update to v…» — она скачает установщик для вашей ОС (Setup.exe в Windows, tar.gz-установщик в Linux/macOS) и установит обновление."
             .to_string();
     }
     if has(&["shield", "щит", "warp", "лимит", "ip", "vpn", "прокси"]) {
@@ -9132,7 +9210,7 @@ fn star_answer(input: &str, idx: &mut usize) -> String {
         "Хм, интересно! Я пока локальная звёздочка и знаю только DR1XXCode: темы, щит, WARP и обновления.",
         "Запишу это в созвездие. Спросите лучше про «Appearance», «Shield» или обновления.",
         "Сияю в ответ! Попробуйте: «Как сменить тему?»",
-        "Звёздочки подсказывают: нажмите Appearance в футере — там шесть тем на выбор.",
+        "Звёздочки подсказывают: нажмите Appearance в футере — там девять тем на выбор.",
     ];
     let i = *idx % FALLBACK.len();
     *idx += 1;
@@ -9367,7 +9445,7 @@ impl App {
             self.send(Cmd::InstallUpdate { url, version: ver.clone() });
             self.show_toast(format!("Скачиваю DR1XXCode {ver} с GitHub Releases…"));
         } else {
-            let msg = "В релизе нет установщика DR1XXCode-Setup.exe.".to_string();
+            let msg = "В релизе нет установщика для вашей ОС.".to_string();
             self.update_error = Some(msg.clone());
             self.show_toast(msg);
         }
@@ -9388,7 +9466,9 @@ impl App {
                 }
             });
         let w = 780.0_f32;
-        let h = 468.0_f32;
+        // 3 rows of theme cards (9 themes: Slate, Espresso, Oxblood, Aurora,
+        // Phosphor, Midnight + Graphite, Neon, Obsidian from the 2.1 update).
+        let h = 610.0_f32;
         let mut pick: Option<usize> = None;
         let mut close_btn = false;
         egui::Area::new(egui::Id::new("drx_appearance_modal"))
@@ -9617,7 +9697,10 @@ impl App {
                         p.text(
                             egui::pos2(o.x + 26.0, o.y + h - 31.0),
                             Align2::LEFT_CENTER,
-                            "Тема сохраняется автоматически · %APPDATA%\\DR1XXCode\\appearance.json",
+                            format!(
+                                "Тема сохраняется автоматически · {}\\appearance.json",
+                                data_dir_display()
+                            ),
                             FontId::proportional(10.5),
                             text_faint(),
                         );
@@ -9824,13 +9907,15 @@ impl App {
             return;
         }
         let w = 332.0_f32;
-        let h = 336.0_f32;
+        let h = 376.0_f32;
         let mut toggle: Option<usize> = None;
+        let mut pick_color: Option<usize> = None;
         let mut open_chat = false;
         let mut reset = false;
         let t = ctx.input(|i| i.time) as f32;
         let phase = if self.prefs.motion { t * 1.5 } else { 0.0 };
         let prefs = self.prefs.clone();
+        let star_tint = star_color_tint(&prefs.star_color);
         egui::Area::new(egui::Id::new("drx_star_pop"))
             .order(egui::Order::Foreground)
             .anchor(Align2::LEFT_BOTTOM, [106.0, -58.0])
@@ -9848,7 +9933,7 @@ impl App {
                         // Header with the companion star.
                         let mc = egui::pos2(o.x + 44.0, o.y + 42.0);
                         if prefs.star {
-                            paint_star_mascot(&p, mc, 18.0, phase, accent(), true, true);
+                            paint_star_mascot(&p, mc, 18.0, phase, star_tint, true, true);
                         } else {
                             paint_star_mascot(&p, mc, 18.0, 0.0, text_faint(), false, false);
                         }
@@ -9922,7 +10007,44 @@ impl App {
                                 toggle = Some(i);
                             }
                         }
-                        let dy = ry0 + 150.0 + 8.0;
+                        // Crystal color picker (Sapphire, Ruby, Diamond, ...).
+                        let cur = star_color_entry(&prefs.star_color);
+                        p.text(
+                            egui::pos2(o.x + 20.0, ry0 + 156.0),
+                            Align2::LEFT_CENTER,
+                            "Цвет звёздочки",
+                            font_semibold(10.5),
+                            text_muted(),
+                        );
+                        p.text(
+                            egui::pos2(o.x + w - 20.0, ry0 + 156.0),
+                            Align2::RIGHT_CENTER,
+                            cur.1,
+                            FontId::proportional(10.5),
+                            star_tint,
+                        );
+                        for (ci, (cid, _label, _theme, glow)) in STAR_COLORS.iter().enumerate() {
+                            let cc = egui::pos2(o.x + 32.0 + ci as f32 * 36.0, ry0 + 184.0);
+                            let cr = egui::Rect::from_center_size(cc, egui::vec2(26.0, 26.0));
+                            let cresp = ui
+                                .interact(cr, ui.id().with(("star_color", ci)), Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let col = Color32::from_rgb(
+                                (*glow >> 16) as u8,
+                                (*glow >> 8) as u8,
+                                *glow as u8,
+                            );
+                            p.circle_filled(cc, 10.0, col);
+                            if *cid == prefs.star_color {
+                                p.circle_stroke(cc, 13.0, Stroke::new(1.8, col));
+                            } else if cresp.hovered() {
+                                p.circle_stroke(cc, 13.0, Stroke::new(1.2, border_strong()));
+                            }
+                            if cresp.clicked() {
+                                pick_color = Some(ci);
+                            }
+                        }
+                        let dy = ry0 + 150.0 + 54.0;
                         p.line_segment(
                             [
                                 egui::pos2(o.x + 18.0, dy),
@@ -9967,7 +10089,10 @@ impl App {
                         p.text(
                             egui::pos2(o.x + 20.0, o.y + h - 22.0),
                             Align2::LEFT_CENTER,
-                            "Настройки: %APPDATA%\\DR1XXCode\\appearance.json",
+                            format!(
+                                "Настройки: {}\\appearance.json",
+                                data_dir_display()
+                            ),
                             FontId::proportional(9.8),
                             text_faint(),
                         );
@@ -9984,10 +10109,33 @@ impl App {
                 play_notify_sound(false);
             }
         }
+        if let Some(ci) = pick_color {
+            if let Some((cid, label, theme, _)) = STAR_COLORS.get(ci) {
+                if *cid != self.prefs.star_color {
+                    self.prefs.star_color = cid.to_string();
+                    save_prefs(&self.prefs);
+                    if self.prefs.sounds {
+                        play_notify_sound(false);
+                    }
+                    let toast = if theme.is_empty() {
+                        format!("Цвет звёздочки: {label}")
+                    } else {
+                        let theme_label = themes()
+                            .iter()
+                            .find(|th| th.id == *theme)
+                            .map(|th| th.label)
+                            .unwrap_or(theme);
+                        format!("Цвет звёздочки: {label} · подходящая тема — {theme_label}")
+                    };
+                    self.show_toast(toast.to_string());
+                }
+            }
+        }
         if reset {
             self.prefs.star = true;
             self.prefs.sounds = true;
             self.prefs.motion = true;
+            self.prefs.star_color = "sapphire".to_string();
             save_prefs(&self.prefs);
             self.show_toast("Звёздочка: настройки сброшены".to_string());
             if self.prefs.sounds {
@@ -10029,6 +10177,7 @@ impl App {
         let t = ctx.input(|i| i.time) as f32;
         let phase = if self.prefs.motion { t * 1.6 } else { 0.0 };
         let motion = self.prefs.motion;
+        let star_tint = star_color_tint(&self.prefs.star_color);
         egui::Area::new(egui::Id::new("drx_star_chat"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, [-16.0, -60.0])
@@ -10051,7 +10200,7 @@ impl App {
                             egui::pos2(hr.left() + 30.0, hr.center().y),
                             13.0,
                             phase,
-                            accent(),
+                            star_tint,
                             true,
                             false,
                         );
@@ -10143,7 +10292,7 @@ impl App {
                                                         br.center(),
                                                         6.5,
                                                         0.0,
-                                                        accent(),
+                                                        star_tint,
                                                         false,
                                                         false,
                                                     );
@@ -10243,6 +10392,7 @@ impl App {
     fn render_welcome(&mut self, ui: &mut egui::Ui, t: f32, anim: bool, star_on: bool) {
         let w = ui.available_width();
         let phase = if anim { t * 1.4 } else { 0.0 };
+        let star_tint = star_color_tint(&self.prefs.star_color);
         let hero_h = 184.0_f32;
         let (hero, _) = ui.allocate_exact_size(egui::vec2(w, hero_h), Sense::hover());
         let p = ui.painter().clone();
@@ -10268,9 +10418,9 @@ impl App {
                 (62.0, 8),
                 (44.0, 11),
             ] {
-                p.circle_filled(mc, k, alpha(accent(), a + pulse / 2));
+                p.circle_filled(mc, k, alpha(star_tint, a + pulse / 2));
             }
-            paint_star_mascot(&p, mc, 23.0, phase, accent(), true, false);
+            paint_star_mascot(&p, mc, 23.0, phase, star_tint, true, false);
         } else {
             let br = egui::Rect::from_center_size(mc, egui::vec2(38.0, 38.0));
             p.rect_filled(br, 12.0, card());

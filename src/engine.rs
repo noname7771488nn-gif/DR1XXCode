@@ -59,7 +59,11 @@ fn service_files() -> Vec<PathBuf> {
     if let Some(state) = env_dir("XDG_STATE_HOME") {
         files.push(state.join("opencode").join("service-local.json"));
     }
+    if let Some(cfg) = env_dir("XDG_CONFIG_HOME") {
+        files.push(cfg.join("opencode").join("service-local.json"));
+    }
     if let Some(home) = env_dir("USERPROFILE").or_else(|| env_dir("HOME")) {
+        files.push(home.join(".opencode").join("service-local.json"));
         files.push(
             home.join(".local")
                 .join("state")
@@ -120,6 +124,16 @@ fn attach() -> Option<Engine> {
     None
 }
 
+fn engine_names() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["opencode-cli.exe", "opencode.exe"]
+    } else {
+        // Linux / macOS builds of the OpenCode CLI are shipped as `opencode`
+        // (or a custom `opencode-cli` / `opencode-cli-<platform>` binary).
+        &["opencode-cli", "opencode", "opencode-cli-linux-x64", "opencode-linux-x64"]
+    }
+}
+
 fn find_in_roots(rel: &str) -> Option<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
@@ -132,15 +146,38 @@ fn find_in_roots(rel: &str) -> Option<PathBuf> {
                 break;
             }
         }
+        // macOS app bundle: DR1XXCode.app/Contents/MacOS/DR1XXCode
+        if let Some(mac) = exe.parent() {
+            if mac.file_name().and_then(|s| s.to_str()) == Some("MacOS") {
+                roots.push(mac.join("Resources"));
+            }
+        }
     }
     if let Some(local) = env_dir("LOCALAPPDATA") {
         for name in [
-        "DR1XXCode",
-        "olliEcode Free",
-        "OllieEcode Free",
-        "OpenCode Infinite Rune",
-    ] {
+            "DR1XXCode",
+            "olliEcode Free",
+            "OllieEcode Free",
+            "OpenCode Infinite Rune",
+        ] {
             roots.push(local.join("Programs").join(name));
+        }
+    }
+    if !cfg!(windows) {
+        if let Some(home) = env_dir("HOME") {
+            roots.push(home.join(".local/opt/DR1XXCode"));
+            roots.push(home.join(".local/bin"));
+            roots.push(home.join(".opencode/bin"));
+            roots.push(home.join(".bun/bin"));
+            roots.push(home.join(".npm-global/bin"));
+        }
+        for d in [
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+            "/usr/bin",
+            "/opt/DR1XXCode",
+        ] {
+            roots.push(PathBuf::from(d));
         }
     }
     for r in roots {
@@ -167,22 +204,27 @@ fn find_engine_exe() -> Option<PathBuf> {
             }
         }
     }
-    for rel in [
-        "desktop-pkg/resources/opencode-cli.exe",
-        "resources/opencode-cli.exe",
-        "opencode-cli.exe",
-        "opencode-cli.exe", // next to the app exe
-    ] {
-        if let Some(p) = find_in_roots(rel) {
-            return Some(p);
+    let names = engine_names();
+    for name in names {
+        for rel in [
+            format!("desktop-pkg/resources/{name}"),
+            format!("resources/{name}"),
+            format!("resources/bin/{name}"),
+            name.to_string(),
+        ] {
+            if let Some(p) = find_in_roots(&rel) {
+                return Some(p);
+            }
         }
     }
     // PATH
     if let Ok(path) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path) {
-            let cand = dir.join("opencode-cli.exe");
-            if cand.is_file() {
-                return Some(cand);
+            for name in names {
+                let cand = dir.join(name);
+                if cand.is_file() {
+                    return Some(cand);
+                }
             }
         }
     }
@@ -206,7 +248,11 @@ pub fn connect_or_spawn() -> Result<Engine, String> {
 
 pub fn spawn_engine() -> Result<Engine, String> {
     let exe = find_engine_exe().ok_or_else(|| {
-        "Не найден opencode-cli.exe — движок OpenCode. Положите opencode-cli.exe рядом с DR1XXCode.exe или установите olliEcode Free.".to_string()
+        if cfg!(windows) {
+            "Не найден opencode-cli.exe — движок OpenCode. Положите opencode-cli.exe рядом с DR1XXCode.exe или установите olliEcode Free.".to_string()
+        } else {
+            "Не найден движок OpenCode (opencode / opencode-cli). Установите OpenCode CLI в PATH или укажите путь в DR1XXCODE_ENGINE_EXE.".to_string()
+        }
     })?;
     let port = free_port();
     let mut cmd = Command::new(&exe);
