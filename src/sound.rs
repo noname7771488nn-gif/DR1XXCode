@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Bump to invalidate cached WAV files after changing the synth recipes.
-pub const CUE_VERSION: u32 = 1;
+pub const CUE_VERSION: u32 = 2;
 const SAMPLE_RATE: u32 = 44_100;
 
 /// Sound packs shown in "Звёздочка, звуки и анимация" → Звуки.
@@ -38,6 +38,10 @@ pub enum Sfx {
     Star,
     Click,
     Preview,
+    /// Soft rising shimmer when the companion star takes off / glides.
+    Fly,
+    /// Gentle landing chime when the star settles in its new home.
+    Land,
 }
 
 impl Sfx {
@@ -56,6 +60,8 @@ impl Sfx {
             Sfx::Star => "star",
             Sfx::Click => "click",
             Sfx::Preview => "preview",
+            Sfx::Fly => "fly",
+            Sfx::Land => "land",
         }
     }
 }
@@ -123,6 +129,20 @@ const CUE_PREVIEW: [Note; 5] = [
     n(1046.5, 0.0, 210.0, 300.0, 0.26),
     n(1568.0, 0.0, 270.0, 320.0, 0.10),
 ];
+// Star flight: a feather-light rising shimmer for take-off / gliding.
+const CUE_FLY: [Note; 4] = [
+    n(523.3, 1046.5, 0.0, 300.0, 0.22),
+    n(784.0, 1568.0, 55.0, 260.0, 0.14),
+    n(1318.5, 0.0, 150.0, 180.0, 0.10),
+    n(2093.0, 0.0, 215.0, 170.0, 0.07),
+];
+// Star landing: a mellow two-note settle with a crystal shimmer on top.
+const CUE_LAND: [Note; 4] = [
+    n(880.0, 0.0, 0.0, 130.0, 0.28),
+    n(1174.7, 0.0, 70.0, 190.0, 0.24),
+    n(1760.0, 0.0, 135.0, 240.0, 0.12),
+    n(2349.3, 0.0, 180.0, 200.0, 0.06),
+];
 const CUE_LAUNCH: [Note; 5] = [
     n(523.3, 0.0, 0.0, 210.0, 0.28),
     n(659.3, 0.0, 85.0, 240.0, 0.26),
@@ -174,6 +194,8 @@ fn cue_notes(sfx: Sfx) -> &'static [Note] {
         Sfx::Star => &CUE_STAR,
         Sfx::Preview => &CUE_PREVIEW,
         Sfx::Launch => &CUE_LAUNCH,
+        Sfx::Fly => &CUE_FLY,
+        Sfx::Land => &CUE_LAND,
     }
 }
 
@@ -277,6 +299,9 @@ fn canonical_pack(pack: &str) -> &str {
 }
 
 fn app_data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("DR1XXCODE_DATA_DIR") {
+        return PathBuf::from(d);
+    }
     if let Some(d) = std::env::var_os("APPDATA") {
         return PathBuf::from(d).join("DR1XXCode");
     }
@@ -411,6 +436,8 @@ pub fn prewarm(pack: &str, volume: u8) {
         Sfx::Star,
         Sfx::Click,
         Sfx::Preview,
+        Sfx::Fly,
+        Sfx::Land,
     ] {
         let samples = synth(cue_notes(sfx), &prof, volume);
         let _ = write_wav(&dir.join(format!("{}.wav", sfx.file())), &samples);
