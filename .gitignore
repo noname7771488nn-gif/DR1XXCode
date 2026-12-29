@@ -1,0 +1,21 @@
+# Build output
+/target/
+/cargo-target/
+*.exe
+*.pdb
+*.ilk
+*.obj
+
+# Local machine-specific build helpers / cargo redirect
+/.cargo/
+/build.ps1
+
+# Installer staging and output
+/installer/build/
+/dist/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log

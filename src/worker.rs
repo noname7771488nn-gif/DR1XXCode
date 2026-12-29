@@ -1,0 +1,1763 @@
+// Background worker: owns the engine connection, WARP tunnels and all blocking
+// HTTP calls. The egui UI only sends commands and receives events.
+
+use crate::api::Api;
+use crate::context::{self, ContextData};
+use crate::engine::{self, Engine};
+use crate::vpn;
+use crate::warp::{error_message, is_limit_error, probe_model as choose_probe_model};
+use crate::warp_ops::{
+    cancel as warp_cancel, disconnect as warp_disconnect, forget_used, load_settings,
+    old_connect, save_settings, status_of, v2_rotate, CardRuntime, CardStatus, V2Settings,
+    OLD_PORT_BASE, OLD_PREFIX, V2_PORT_BASE, V2_PREFIX,
+};
+use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default)]
+pub struct SessionItem {
+    pub id: String,
+    pub title: String,
+    pub outcome: String,
+    pub updated: u64,
+    pub directory: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct ModelItem {
+    /// Display name with the variant suffix (used by context/fallback labels).
+    pub label: String,
+    /// Display name without the variant suffix, e.g. "Claude Opus 5.6".
+    pub name: String,
+    /// `{ "id", "providerID" }` payload for the engine (no variant).
+    pub value: Value,
+    pub context_limit: u64,
+    pub id: String,
+    pub provider_id: String,
+    /// Human readable provider name ("DR1XXCode", "Anthropic", ...).
+    pub provider_name: String,
+    /// Variant ids exposed by the engine ("max", "high", ...).
+    pub variants: Vec<String>,
+    /// Currently selected variant; `None` = the model's Default variant.
+    pub variant: Option<String>,
+    /// Free model (zero cost or "free" in the id/name).
+    pub free: bool,
+    /// Model flagged as latest by the engine catalog.
+    pub latest: bool,
+    /// Provider sorts after `opencode` (engine default provider) or alphabetically.
+    pub provider_rank: u8,
+}
+
+
+/// Free models served by the built-in `opencode` provider. They are shown in
+/// the picker right away (and kept as a fallback) so a freshly installed
+/// DR1XXCode never opens with an empty model menu, even if the local engine
+/// has no provider catalog yet.
+const BUILTIN_MODELS: &[(&str, &str, u64, &[&str])] = &[
+    (
+        "deepseek-v4.1-flash-free",
+        "DeepSeek V4.1 Flash 1214 Free",
+        200_000,
+        &["low", "high", "max"],
+    ),
+    (
+        "muse-ember-1.1-free",
+        "Muse Ember 1.1 Free",
+        1_048_576,
+        &["minimal", "low", "medium", "high", "xhigh", "max"],
+    ),
+    ("flint-v1.1-free", "Flint 1.1 Free", 262_144, &[]),
+    ("hy4-flash-free", "Hy4.1 flash Free", 1_048_576, &["none", "high"]),
+    ("iceman-free", "Iceman Free", 262_144, &[]),
+    (
+        "nemotron-3.5-super-vl-free",
+        "Nemotron 3.5 Super VL Free",
+        1_048_576,
+        &["none", "minimal", "low", "medium", "high", "xhigh"],
+    ),
+    ("mimo-v2.6-flash-free", "MiMo-V2.6-Flash Free", 200_000, &[]),
+    (
+        "nemotron-3.5-lightning-free",
+        "Nemotron 3.5 Lightning Free",
+        262_144,
+        &[],
+    ),
+    ("big-pickle", "Big Pickle", 200_000, &[]),
+];
+
+/// Sorts by provider (DR1XXCode first, then alphabetical) and by model name.
+pub fn sort_models(models: &mut [ModelItem]) {
+    models.sort_by(|a, b| {
+        a.provider_rank
+            .cmp(&b.provider_rank)
+            .then_with(|| a.provider_name.to_lowercase().cmp(&b.provider_name.to_lowercase()))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+}
+
+pub fn builtin_models() -> Vec<ModelItem> {
+    BUILTIN_MODELS
+        .iter()
+        .map(|(id, name, limit, vars)| {
+            let variants: Vec<String> = vars.iter().map(|v| v.to_string()).collect();
+            let value = json!({ "id": id, "providerID": "opencode" });
+            ModelItem {
+                label: name.to_string(),
+                name: name.to_string(),
+                value,
+                context_limit: *limit,
+                id: id.to_string(),
+                provider_id: "opencode".to_string(),
+                provider_name: "DR1XXCode".to_string(),
+                variants,
+                variant: None,
+                free: true,
+                latest: false,
+                provider_rank: 0,
+            }
+        })
+        .collect()
+}
+
+/// A model is free when every cost entry is zero, or its id/name says "free".
+pub fn model_is_free(m: &Value) -> bool {
+    let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    if id.to_lowercase().contains("free") || name.to_lowercase().contains("free") {
+        return true;
+    }
+    let Some(entries) = m.get("cost").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    if entries.is_empty() {
+        return false;
+    }
+    let mut saw_number = false;
+    for e in entries {
+        let mut nums: Vec<f64> = Vec::new();
+        for key in ["input", "output"] {
+            if let Some(n) = e.get(key).and_then(|v| v.as_f64()) {
+                nums.push(n);
+            }
+        }
+        if let Some(cache) = e.get("cache") {
+            for key in ["read", "write"] {
+                if let Some(n) = cache.get(key).and_then(|v| v.as_f64()) {
+                    nums.push(n);
+                }
+            }
+        }
+        for n in nums {
+            saw_number = true;
+            if n > 0.0 {
+                return false;
+            }
+        }
+    }
+    saw_number
+}
+
+pub enum Cmd {
+    Refresh,
+    RefreshWarp,
+    SelectSession(String),
+    NewSession(Value),
+    SendPrompt {
+        sid: Option<String>,
+        model: Value,
+        text: String,
+    },
+    StopSession,
+    SetModel(Value),
+    LoadContext {
+        sid: Option<String>,
+    },
+    WarpOldConnect {
+        new_profile: bool,
+    },
+    WarpOldDisconnect,
+    WarpV2Rotate,
+    WarpV2Disconnect,
+    WarpV2Cancel,
+    WarpV2SaveSettings(V2Settings),
+    WarpV2ForgetUsed,
+    /// Select one of the four Shield Mode cards (saved to shield-mode.json).
+    ShieldSetMode(String),
+    /// "Reset Limit Now": run the reset pipeline of the selected mode and
+    /// continue the current chat when the reset succeeded.
+    ShieldResetNow,
+    /// "One-Click Install WARP" / quick setup of the selected mode.
+    ShieldConnectNow,
+    /// Disconnect the selected mode.
+    ShieldDisconnect,
+    /// One-time elevated setup of the NoDramaVPN helper.
+    DramaSetup,
+    /// The Shield Mode modal was opened (true) or closed (false) - external
+    /// status probes run faster while the modal is visible.
+    ShieldVisible(bool),
+    /// Internal: an X-VPN status probe finished.
+    XvpnProbeDone(vpn::XvpnStatus),
+    /// Internal: a NoDramaVPN status probe finished.
+    DramaProbeDone(vpn::DramaStatus),
+    /// Internal: a background shield action (X-VPN / NoDramaVPN) finished.
+    ShieldActionDone {
+        mode: String,
+        ok: bool,
+        message: String,
+        resume_sid: Option<String>,
+        xvpn: Option<vpn::XvpnStatus>,
+        drama: Option<vpn::DramaStatus>,
+    },
+    Shutdown,
+}
+
+/// State of the Shield Mode cards shown in the modal.
+#[derive(Clone, Debug, Default)]
+pub struct ShieldState {
+    /// "xvpn" | "nodrama" | "warp" | "warp_v2"
+    pub mode: String,
+    pub xvpn: vpn::XvpnStatus,
+    pub drama: vpn::DramaStatus,
+    pub xvpn_busy: bool,
+    pub xvpn_error: Option<String>,
+    /// "connect" | "disconnect" | "setup" while a NoDramaVPN action runs.
+    pub drama_busy: Option<String>,
+    pub drama_error: Option<String>,
+}
+
+pub enum Evt {
+    EngineStatus {
+        ok: bool,
+        text: String,
+    },
+    Sessions(Vec<SessionItem>),
+    Models(Vec<ModelItem>),
+    SessionSelected {
+        sid: String,
+        model: Option<Value>,
+        directory: Option<String>,
+    },
+    Current {
+        sid: String,
+        messages: Vec<Value>,
+        busy: bool,
+    },
+    Context(ContextData),
+    Warp {
+        old: CardStatus,
+        v2: CardStatus,
+        egress: String,
+        shield: ShieldState,
+    },
+    /// Result of a background X-VPN / NoDramaVPN action.
+    ShieldDone {
+        title: String,
+        ok: bool,
+        message: String,
+    },
+    RotationDone {
+        title: String,
+        ok: bool,
+        message: String,
+    },
+    WarpProgress {
+        prefix: String,
+        message: String,
+    },
+    WarpPoke,
+    Toast(String),
+}
+
+pub struct Backend {
+    pub tx: Sender<Cmd>,
+    pub rx: Receiver<Evt>,
+    /// Signalled by the worker after a clean shutdown (tunnels stopped, route restored).
+    pub done: Receiver<()>,
+}
+
+pub fn start() -> Backend {
+    let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
+    let (evt_tx, evt_rx) = mpsc::channel::<Evt>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let cmd_tx_worker = cmd_tx.clone();
+    thread::spawn(move || {
+        let mut worker = Worker::new(evt_tx, cmd_tx_worker);
+        worker.init();
+        while let Ok(cmd) = cmd_rx.recv() {
+            if !worker.handle(cmd) {
+                break;
+            }
+        }
+        let _ = done_tx.send(());
+    });
+    Backend {
+        tx: cmd_tx,
+        rx: evt_rx,
+        done: done_rx,
+    }
+}
+
+struct Worker {
+    tx: Sender<Evt>,
+    cmd_tx: Sender<Cmd>,
+    engine: Option<Engine>,
+    api: Option<Api>,
+    engine_last_err: Option<String>,
+    last_engine_try: Option<Instant>,
+    sessions: Vec<SessionItem>,
+    sessions_sig: String,
+    all_models: Vec<Value>,
+    free_models: Vec<ModelItem>,
+    models_loaded: bool,
+    current_sid: Option<String>,
+    cur_msgs_sig: String,
+    cur_busy: bool,
+    cur_messages: Vec<Value>,
+    cur_model: Option<Value>,
+    cur_directory: Option<String>,
+    started_ms: u64,
+    context_sid: Option<String>,
+    last_context_sig: String,
+    last_auto_limit_id: Option<String>,
+    old_rt: Arc<CardRuntime>,
+    v2_rt: Arc<CardRuntime>,
+    egress_text: String,
+    shield: ShieldState,
+    shield_visible: bool,
+    xvpn_probing: bool,
+    drama_probing: bool,
+    last_xvpn_probe: Option<Instant>,
+    last_drama_probe: Option<Instant>,
+    egress_sig: String,
+}
+
+impl Worker {
+    fn new(tx: Sender<Evt>, cmd_tx: Sender<Cmd>) -> Self {
+        let prefs = vpn::load_shield_prefs();
+        Self {
+            tx,
+            cmd_tx,
+            engine: None,
+            api: None,
+            engine_last_err: None,
+            last_engine_try: None,
+            sessions: Vec::new(),
+            sessions_sig: String::new(),
+            all_models: Vec::new(),
+            free_models: builtin_models(),
+            models_loaded: false,
+            current_sid: None,
+            cur_msgs_sig: String::new(),
+            cur_busy: false,
+            cur_messages: Vec::new(),
+            cur_model: None,
+            cur_directory: None,
+            started_ms: crate::warp::now_ms(),
+            context_sid: None,
+            last_context_sig: String::new(),
+            last_auto_limit_id: None,
+            old_rt: CardRuntime::new(OLD_PREFIX, OLD_PORT_BASE),
+            v2_rt: CardRuntime::new(V2_PREFIX, V2_PORT_BASE),
+            egress_text: String::new(),
+            shield: ShieldState {
+                mode: prefs.mode,
+                ..Default::default()
+            },
+            shield_visible: false,
+            xvpn_probing: false,
+            drama_probing: false,
+            last_xvpn_probe: None,
+            last_drama_probe: None,
+            egress_sig: String::new(),
+        }
+    }
+
+    fn init(&mut self) {
+        // Publish the built-in opencode free models immediately: the menu is
+        // usable even while the engine is still starting.
+        self.emit(Evt::Models(self.free_models.clone()));
+        self.ensure_engine(true);
+        if self.api.is_some() {
+            self.load_models();
+            self.refresh_sessions(true);
+        }
+        self.refresh_warp();
+    }
+
+    fn emit(&self, evt: Evt) {
+        let _ = self.tx.send(evt);
+    }
+
+    fn ensure_engine(&mut self, force: bool) {
+        if self.engine.is_some() {
+            return;
+        }
+        if !force {
+            if let Some(t) = self.last_engine_try {
+                if t.elapsed() < Duration::from_secs(4) {
+                    return;
+                }
+            }
+        }
+        self.last_engine_try = Some(Instant::now());
+        match engine::connect_or_spawn() {
+            Ok(e) => {
+                let text = if e.owned {
+                    format!("Движок запущен: {}", e.base)
+                } else {
+                    format!("Движок DR1XXCode: {}", e.base)
+                };
+                self.api = Some(e.api.clone());
+                self.engine = Some(e);
+                self.engine_last_err = None;
+                self.emit(Evt::EngineStatus { ok: true, text });
+            }
+            Err(e) => {
+                if self.engine_last_err.as_deref() != Some(e.as_str()) {
+                    self.engine_last_err = Some(e.clone());
+                    self.emit(Evt::EngineStatus {
+                        ok: false,
+                        text: format!("Движок недоступен: {e}"),
+                    });
+                }
+            }
+        }
+    }
+
+    fn load_models(&mut self) {
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::Models(self.free_models.clone()));
+            return;
+        };
+        // Provider display names (DR1XXCode instead of the engine's own name
+        // for the default `opencode` provider).
+        let mut provider_names: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        if let Ok(provs) = api.providers() {
+            for p in &provs {
+                let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
+                if !pid.is_empty() && !pname.is_empty() {
+                    provider_names.insert(pid.to_string(), pname.to_string());
+                }
+            }
+        }
+        match api.models() {
+            Ok(list) => {
+                self.all_models = list.clone();
+                let mut catalog: Vec<ModelItem> = Vec::new();
+                for m in &list {
+                    let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let provider = m.get("providerID").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                    if id.is_empty() || provider.is_empty() {
+                        continue;
+                    }
+                    if m.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                        continue;
+                    }
+                    let display_provider = if provider == "opencode" {
+                        "DR1XXCode".to_string()
+                    } else {
+                        provider_names
+                            .get(provider)
+                            .cloned()
+                            .unwrap_or_else(|| provider.to_string())
+                    };
+                    let variants: Vec<String> = m
+                        .get("variants")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|x| {
+                                    x.get("id").and_then(|s| s.as_str()).map(|s| s.to_string())
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let value = json!({ "id": id, "providerID": provider });
+                    let limit = m
+                        .pointer("/limit/context")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(200_000);
+                    let latest = m.get("latest").and_then(|v| v.as_bool()).unwrap_or(false);
+                    catalog.push(ModelItem {
+                        label: name.to_string(),
+                        name: name.to_string(),
+                        value,
+                        context_limit: limit,
+                        id: id.to_string(),
+                        provider_id: provider.to_string(),
+                        provider_name: display_provider,
+                        variants,
+                        variant: None,
+                        free: model_is_free(m),
+                        latest,
+                        provider_rank: if provider == "opencode" { 0 } else { 1 },
+                    });
+                }
+                let has_opencode = catalog.iter().any(|m| m.provider_id == "opencode");
+                let mut models: Vec<ModelItem> = if has_opencode && !catalog.is_empty() {
+                    catalog
+                } else {
+                    // No opencode provider in the engine catalog (fresh install
+                    // or a config clash): keep our built-in models and append
+                    // whatever else the engine knows about.
+                    let mut merged = builtin_models();
+                    for m in catalog {
+                        if !merged
+                            .iter()
+                            .any(|b| b.id == m.id && b.provider_id == m.provider_id)
+                        {
+                            merged.push(m);
+                        }
+                    }
+                    merged
+                };
+                sort_models(&mut models);
+                self.free_models = models;
+                self.models_loaded = true;
+                self.emit(Evt::Models(self.free_models.clone()));
+            }
+            Err(e) => {
+                if self.free_models.is_empty() {
+                    self.free_models = builtin_models();
+                }
+                self.emit(Evt::Models(self.free_models.clone()));
+                self.emit(Evt::Toast(format!("Не удалось получить список моделей: {e}")));
+            }
+        }
+    }
+
+    fn default_model(&self) -> Value {
+        self.free_models
+            .first()
+            .map(|m| m.value.clone())
+            .unwrap_or_else(|| json!({ "id": "deepseek-v4.1-flash-free", "providerID": "opencode" }))
+    }
+
+    fn refresh_sessions(&mut self, force_emit: bool) {
+        let Some(api) = self.api.clone() else { return };
+        match api.sessions() {
+            Ok(list) => {
+                let sessions: Vec<SessionItem> = list
+                    .iter()
+                    .filter_map(|s| {
+                        let id = s.get("id").and_then(|v| v.as_str())?.to_string();
+                        let title = s
+                            .get("title")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let outcome = s
+                            .get("outcome")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let updated = s
+                            .pointer("/time/updated")
+                            .or_else(|| s.pointer("/time/created"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let directory = s
+                            .pointer("/location/directory")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        Some(SessionItem {
+                            id,
+                            title,
+                            outcome,
+                            updated,
+                            directory,
+                        })
+                    })
+                    .collect();
+                let sig = sessions
+                    .iter()
+                    .map(|s| format!("{}:{}:{}:{}", s.id, s.title, s.outcome, s.updated))
+                    .collect::<Vec<_>>()
+                    .join("|");
+                if force_emit || sig != self.sessions_sig {
+                    self.sessions_sig = sig;
+                    self.sessions = sessions.clone();
+                    self.emit(Evt::Sessions(sessions));
+                }
+            }
+            Err(e) => {
+                if self.engine_last_err.is_none() {
+                    self.emit(Evt::Toast(format!("Сессии: {e}")));
+                }
+            }
+        }
+    }
+
+    fn refresh_current(&mut self) {
+        let Some(api) = self.api.clone() else { return };
+        let Some(sid) = self.current_sid.clone() else { return };
+        let session = match api.session(&sid) {
+            Ok(s) => s,
+            Err(e) => {
+                if !e.starts_with("HTTP 404") {
+                    self.emit(Evt::Toast(format!("Сессия: {e}")));
+                }
+                return;
+            }
+        };
+        if let Some(dir) = session.pointer("/location/directory").and_then(|v| v.as_str()) {
+            self.cur_directory = Some(dir.to_string());
+        }
+        if let Some(model) = session.get("model").filter(|m| m.is_object()) {
+            if model.get("id").and_then(|v| v.as_str()).is_some() {
+                self.cur_model = Some(model.clone());
+            }
+        }
+        let raw = match api.recent_messages(&sid, 200) {
+            Ok(m) => m,
+            Err(e) => {
+                self.emit(Evt::Toast(format!("Сообщения: {e}")));
+                return;
+            }
+        };
+        let busy = raw
+            .last()
+            .map(|m| m.get("type").and_then(|v| v.as_str()) != Some("idle"))
+            .unwrap_or(false);
+        let sig = messages_sig(&raw, busy);
+        if sig != self.cur_msgs_sig {
+            self.cur_msgs_sig = sig;
+            self.cur_busy = busy;
+            self.cur_messages = raw.clone();
+            let slim: Vec<Value> = raw.iter().map(slim_message).collect();
+            self.emit(Evt::Current {
+                sid: sid.clone(),
+                messages: slim,
+                busy,
+            });
+            self.maybe_auto_rotate(&raw);
+            if self.context_sid.as_deref() == Some(sid.as_str()) && !busy {
+                self.emit_context(&sid, true);
+            }
+        }
+    }
+
+    fn maybe_auto_rotate(&mut self, raw: &[Value]) {
+        let settings = load_settings();
+        if !settings.auto_on_limit {
+            return;
+        }
+        let mode = self.shield.mode.clone();
+        let busy = match mode.as_str() {
+            vpn::MODE_WARP => self.old_rt.busy(),
+            vpn::MODE_XVPN => self.shield.xvpn_busy,
+            vpn::MODE_NODRAMA => self.shield.drama_busy.is_some(),
+            _ => self.v2_rt.busy(),
+        };
+        if busy {
+            return;
+        }
+        // Automatic reset only runs while the selected mode is available /
+        // active. Otherwise opening the app or an old chat would hijack the
+        // engine route used by the Electron app, and old limit errors from
+        // past chats would trigger endless resets.
+        let active = match mode.as_str() {
+            vpn::MODE_WARP => status_of(&self.old_rt, "WARP Direct", false).connected,
+            vpn::MODE_XVPN => self.shield.xvpn.installed && self.shield.xvpn.checked,
+            vpn::MODE_NODRAMA => self.shield.drama.installed && self.shield.drama.checked,
+            _ => status_of(&self.v2_rt, "WARP Direct V2", false).connected,
+        };
+        if !active {
+            return;
+        }
+        let Some(_sid) = self.current_sid.clone() else { return };
+        let fresh_after = self.started_ms.saturating_sub(1500);
+        let mut limit: Option<(String, String)> = None;
+        for m in raw.iter().rev() {
+            let ty = m.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            if ty == "user" {
+                break;
+            }
+            let created = m
+                .pointer("/time/created")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            // Ignore errors that already existed before this app run.
+            if created == 0 || created < fresh_after {
+                continue;
+            }
+            if ty == "idle" && m.get("outcome").and_then(|v| v.as_str()) == Some("failed") {
+                if let Some(err) = m.get("error") {
+                    if is_limit_error(err) {
+                        limit = Some((
+                            m.get("id").and_then(|v| v.as_str()).unwrap_or("idle").to_string(),
+                            error_message(err),
+                        ));
+                        break;
+                    }
+                }
+            }
+            if ty == "assistant"
+                && m.get("finish").and_then(|v| v.as_str()) == Some("error")
+            {
+                if let Some(err) = m.get("error") {
+                    if is_limit_error(err) {
+                        limit = Some((
+                            m.get("id").and_then(|v| v.as_str()).unwrap_or("asst").to_string(),
+                            error_message(err),
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+        let Some((id, msg)) = limit else { return };
+        if self.last_auto_limit_id.as_deref() == Some(id.as_str()) {
+            return;
+        }
+        self.last_auto_limit_id = Some(id);
+        let sid = self.current_sid.clone().unwrap_or_default();
+        match mode.as_str() {
+            vpn::MODE_XVPN => {
+                self.emit(Evt::Toast(format!(
+                    "Лимит бесплатной модели ({msg}). X-VPN перезапускается на TCP и продолжит чат…"
+                )));
+                self.start_xvpn_action(true, Some(sid));
+            }
+            vpn::MODE_NODRAMA => {
+                self.emit(Evt::Toast(format!(
+                    "Лимит бесплатной модели ({msg}). NoDramaVPN переподключается и продолжит чат…"
+                )));
+                self.start_drama_action("connect", true);
+            }
+            vpn::MODE_WARP => {
+                self.emit(Evt::Toast(format!(
+                    "Лимит бесплатной модели ({msg}). WARP Direct меняет IP и продолжит чат…"
+                )));
+                self.start_old_connect(true, Some(sid));
+            }
+            _ => {
+                self.emit(Evt::Toast(format!(
+                    "Лимит бесплатной модели ({msg}). WARP Direct V2 меняет IP и продолжит чат…"
+                )));
+                self.start_v2_rotation(true);
+            }
+        }
+    }
+
+    /// X-VPN pipeline: Restart drives the app to Protocol -> TCP, reconnects
+    /// and minimizes the window. `sid` is resumed ("continue") when the
+    /// restart succeeded and the action was triggered by a usage limit.
+    fn start_xvpn_action(&mut self, resume: bool, sid: Option<String>) {
+        if self.shield.xvpn_busy {
+            self.emit(Evt::Toast("X-VPN уже выполняется.".to_string()));
+            return;
+        }
+        self.shield.xvpn_busy = true;
+        self.shield.xvpn_error = None;
+        self.refresh_warp();
+        let tx = self.cmd_tx.clone();
+        let resume_sid = if resume { sid } else { None };
+        thread::spawn(move || {
+            let st = vpn::xvpn_restart();
+            let ok = st.ok && st.connected;
+            let msg = if ok {
+                format!(
+                    "X-VPN перезапущен на Protocol → {} ({})",
+                    st.protocol.clone().unwrap_or_else(|| vpn::XVPN_PROTOCOL.to_string()),
+                    if st.changed {
+                        "подключён заново"
+                    } else {
+                        "соединение восстановлено"
+                    }
+                )
+            } else {
+                st.error
+                    .clone()
+                    .unwrap_or_else(|| "X-VPN не подключился.".to_string())
+            };
+            let _ = tx.send(Cmd::ShieldActionDone {
+                mode: vpn::MODE_XVPN.to_string(),
+                ok,
+                message: msg,
+                resume_sid,
+                xvpn: Some(st),
+                drama: None,
+            });
+        });
+    }
+
+    /// NoDramaVPN pipeline. `restart` = drop the current tunnel first (usage
+    /// limit reset), then Connect (Shadow / OpenVPN TCP + Auto).
+    fn start_drama_action(&mut self, action: &str, restart: bool) {
+        if self.shield.drama_busy.is_some() {
+            self.emit(Evt::Toast("NoDramaVPN уже выполняется.".to_string()));
+            return;
+        }
+        self.shield.drama_busy = Some(action.to_string());
+        self.shield.drama_error = None;
+        self.refresh_warp();
+        let tx = self.cmd_tx.clone();
+        let action = action.to_string();
+        let resume_sid = if restart && action == "connect" {
+            self.current_sid.clone()
+        } else {
+            None
+        };
+        thread::spawn(move || {
+            if action == "connect" && restart {
+                let _ = vpn::drama_disconnect();
+            }
+            let st = if action == "connect" {
+                vpn::drama_connect()
+            } else {
+                vpn::drama_disconnect()
+            };
+            let ok = st.ok;
+            let msg = if ok {
+                if action == "connect" {
+                    format!(
+                        "NoDramaVPN подключён ({}{})",
+                        st.protocol.clone().unwrap_or_else(|| "Shadow".to_string()),
+                        st.server_name
+                            .as_ref()
+                            .map(|s| format!(" · {s}"))
+                            .unwrap_or_default()
+                    )
+                } else {
+                    "NoDramaVPN отключён".to_string()
+                }
+            } else {
+                st.error
+                    .clone()
+                    .unwrap_or_else(|| "NoDramaVPN не ответил.".to_string())
+            };
+            let _ = tx.send(Cmd::ShieldActionDone {
+                mode: vpn::MODE_NODRAMA.to_string(),
+                ok,
+                message: msg,
+                resume_sid,
+                xvpn: None,
+                drama: Some(st),
+            });
+        });
+    }
+
+    fn start_drama_setup(&mut self) {
+        if self.shield.drama_busy.is_some() {
+            return;
+        }
+        self.shield.drama_busy = Some("setup".to_string());
+        self.shield.drama_error = None;
+        self.refresh_warp();
+        let tx = self.cmd_tx.clone();
+        thread::spawn(move || {
+            let (ok, msg, st) = match vpn::drama_setup() {
+                Ok(()) => (
+                    true,
+                    "Помощник NoDramaVPN настроен.".to_string(),
+                    Some(vpn::drama_status()),
+                ),
+                Err(e) => (false, e, None),
+            };
+            let _ = tx.send(Cmd::ShieldActionDone {
+                mode: vpn::MODE_NODRAMA.to_string(),
+                ok,
+                message: msg,
+                resume_sid: None,
+                xvpn: None,
+                drama: st,
+            });
+        });
+    }
+
+    /// Kick off asynchronous X-VPN / NoDramaVPN status probes (throttled).
+    fn spawn_shield_probes(&mut self) {
+        let now = Instant::now();
+        // While the modal is closed the external apps are probed rarely: the
+        // X-VPN bridge drives the UWP app through UI Automation and PowerShell
+        // startup is not free. With the modal open we follow the timings of
+        // the browser add-on (8 s / 6 s).
+        let xvpn_ttl = if self.shield_visible { 8000 } else { 60_000 };
+        let drama_ttl = if self.shield_visible { 6000 } else { 20_000 };
+        let xvpn_due = self
+            .last_xvpn_probe
+            .map(|t| t.elapsed() >= Duration::from_millis(xvpn_ttl))
+            .unwrap_or(true);
+        if !self.xvpn_probing && xvpn_due {
+            self.xvpn_probing = true;
+            self.last_xvpn_probe = Some(now);
+            let tx = self.cmd_tx.clone();
+            thread::spawn(move || {
+                let st = vpn::xvpn_status();
+                let _ = tx.send(Cmd::XvpnProbeDone(st));
+            });
+        }
+        let drama_due = self
+            .last_drama_probe
+            .map(|t| t.elapsed() >= Duration::from_millis(drama_ttl))
+            .unwrap_or(true);
+        if !self.drama_probing && drama_due {
+            self.drama_probing = true;
+            self.last_drama_probe = Some(now);
+            let tx = self.cmd_tx.clone();
+            thread::spawn(move || {
+                let st = vpn::drama_status();
+                let _ = tx.send(Cmd::DramaProbeDone(st));
+            });
+        }
+    }
+
+    /// Writes the visible `DR1XXCode-egress.json` mirror (footer note).
+    fn write_egress_mirror(&mut self) {
+        let mode = self.shield.mode.clone();
+        let old = status_of(&self.old_rt, "WARP Direct", false);
+        let v2 = status_of(&self.v2_rt, "WARP Direct V2", false);
+        let (connected, detail) = match mode.as_str() {
+            vpn::MODE_XVPN => (
+                self.shield.xvpn.connected,
+                self.shield
+                    .xvpn
+                    .protocol
+                    .clone()
+                    .unwrap_or_else(|| vpn::XVPN_PROTOCOL.to_string()),
+            ),
+            vpn::MODE_NODRAMA => (
+                self.shield.drama.connected,
+                format!(
+                    "{} · {}",
+                    self.shield
+                        .drama
+                        .protocol
+                        .clone()
+                        .unwrap_or_else(|| "Shadow".to_string()),
+                    self.shield
+                        .drama
+                        .location
+                        .clone()
+                        .unwrap_or_else(|| "Auto".to_string())
+                ),
+            ),
+            vpn::MODE_WARP => (
+                old.connected,
+                old.current
+                    .as_ref()
+                    .map(|c| c.ip.clone())
+                    .unwrap_or_default(),
+            ),
+            _ => (
+                v2.connected,
+                v2.current
+                    .as_ref()
+                    .map(|c| c.ip.clone())
+                    .unwrap_or_default(),
+            ),
+        };
+        let sig = format!("{mode}|{connected}|{detail}");
+        if sig == self.egress_sig {
+            return;
+        }
+        self.egress_sig = sig;
+        let body = json!({
+            "app": "DR1XXCode",
+            "mode": mode,
+            "activeMethod": mode,
+            "connected": connected,
+            "detail": detail,
+            "updatedAt": crate::warp::now_ms(),
+        });
+        if let Ok(text) = serde_json::to_string_pretty(&body) {
+            let _ = std::fs::write(crate::warp::state_dir().join("DR1XXCode-egress.json"), text);
+        }
+    }
+
+    fn start_v2_rotation(&mut self, resume: bool) {
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::Toast("Движок недоступен — нельзя сменить IP.".to_string()));
+            return;
+        };
+        if self.v2_rt.busy() {
+            self.emit(Evt::Toast("WARP Direct V2 уже выполняется.".to_string()));
+            return;
+        }
+        let settings: V2Settings = load_settings();
+        let pm = choose_probe_model(self.cur_model.as_ref());
+        let dir = self.cur_directory.clone().unwrap_or_else(default_dir);
+        let resume_sid = if resume { self.current_sid.clone() } else { None };
+        let rt = self.v2_rt.clone();
+        let tx = self.tx.clone();
+        rt.cancel.store(false, Ordering::SeqCst);
+        rt.busy.store(true, Ordering::SeqCst);
+        rt.set_progress("WARP Direct V2: подготовка...");
+        self.refresh_warp();
+        thread::spawn(move || {
+            let progress = |msg: &str| {
+                rt.set_progress(msg);
+                let _ = tx.send(Evt::WarpProgress {
+                    prefix: V2_PREFIX.to_string(),
+                    message: msg.to_string(),
+                });
+            };
+            let res = v2_rotate(
+                &rt, &api, &settings, pm, dir, resume_sid, resume, progress,
+            );
+            match res {
+                Ok(info) => {
+                    let _ = tx.send(Evt::RotationDone {
+                        title: "WARP Direct V2".to_string(),
+                        ok: true,
+                        message: format!("Новый чистый IP: {}", info.ip),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(Evt::RotationDone {
+                        title: "WARP Direct V2".to_string(),
+                        ok: false,
+                        message: e,
+                    });
+                }
+            }
+            let _ = tx.send(Evt::WarpPoke);
+        });
+    }
+
+    fn start_old_connect(&mut self, new_profile: bool, resume_sid: Option<String>) {
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::Toast("Движок недоступен — нельзя подключить WARP Direct.".to_string()));
+            return;
+        };
+        if self.old_rt.busy() {
+            self.emit(Evt::Toast("WARP Direct уже выполняется.".to_string()));
+            return;
+        }
+        let rt = self.old_rt.clone();
+        let tx = self.tx.clone();
+        rt.cancel.store(false, Ordering::SeqCst);
+        rt.busy.store(true, Ordering::SeqCst);
+        rt.set_progress("WARP Direct: подготовка...");
+        self.refresh_warp();
+        thread::spawn(move || {
+            let progress = |msg: &str| {
+                rt.set_progress(msg);
+                let _ = tx.send(Evt::WarpProgress {
+                    prefix: OLD_PREFIX.to_string(),
+                    message: msg.to_string(),
+                });
+            };
+            let res = old_connect(&rt, &api, new_profile, progress);
+            match res {
+                Ok(info) => {
+                    let mut note = format!("Подключено: {}", info.ip);
+                    if let Some(sid) = resume_sid.as_deref() {
+                        match api.continue_chat(sid, "warp-direct") {
+                            Ok(_) => note.push_str(" · чат продолжен"),
+                            Err(e) => note.push_str(&format!(" · чат не продолжился: {e}")),
+                        }
+                    }
+                    let _ = tx.send(Evt::RotationDone {
+                        title: "WARP Direct".to_string(),
+                        ok: true,
+                        message: note,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(Evt::RotationDone {
+                        title: "WARP Direct".to_string(),
+                        ok: false,
+                        message: e,
+                    });
+                }
+            }
+            let _ = tx.send(Evt::WarpPoke);
+        });
+    }
+
+    fn refresh_warp(&mut self) {
+        let old = status_of(&self.old_rt, "WARP Direct", false);
+        let v2 = status_of(&self.v2_rt, "WARP Direct V2", true);
+        if let Some(api) = self.api.clone() {
+            if let Ok(eg) = api.egress_get() {
+                let cfg = eg.get("config").cloned().unwrap_or(Value::Null);
+                let active = cfg.get("activeMethod").and_then(|v| v.as_str()).unwrap_or("?");
+                let url = cfg.get("warpProxyUrl").and_then(|v| v.as_str()).unwrap_or("");
+                let enabled = cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                self.egress_text = if enabled {
+                    format!("маршрут движка: {active} {url}")
+                } else {
+                    format!("маршрут движка: выключен ({active})")
+                };
+            }
+        } else {
+            self.egress_text = "движок недоступен".to_string();
+        }
+        self.spawn_shield_probes();
+        self.write_egress_mirror();
+        self.emit(Evt::Warp {
+            old,
+            v2,
+            egress: self.egress_text.clone(),
+            shield: self.shield.clone(),
+        });
+    }
+
+    fn emit_context(&mut self, sid: &str, quiet_if_same: bool) {
+        let Some(api) = self.api.clone() else { return };
+        let session = match api.session(sid) {
+            Ok(s) => s,
+            Err(e) => {
+                self.emit(Evt::Toast(format!("Контекст: {e}")));
+                return;
+            }
+        };
+        let ctx_items = match api.context(sid) {
+            Ok(c) => c,
+            Err(e) => {
+                self.emit(Evt::Toast(format!("Контекст: {e}")));
+                return;
+            }
+        };
+        let messages = api
+            .recent_messages(sid, 200)
+            .unwrap_or_else(|_| self.cur_messages.clone());
+        let (limit, label) = self.limit_for_session(&session);
+        let data = context::compute(&session, &ctx_items, &messages, limit, label);
+        if quiet_if_same && data.sid == sid && self.last_context_sig == context_sig(&data) {
+            return;
+        }
+        self.last_context_sig = context_sig(&data);
+        self.context_sid = Some(sid.to_string());
+        self.emit(Evt::Context(data));
+    }
+
+    fn limit_for_session(&self, session: &Value) -> (Option<u64>, Option<String>) {
+        let model = session
+            .get("model")
+            .filter(|m| m.is_object())
+            .cloned()
+            .or_else(|| self.cur_model.clone());
+        let mut id = model
+            .as_ref()
+            .and_then(|m| m.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let mut provider = model
+            .as_ref()
+            .and_then(|m| m.get("providerID"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if id.is_empty() {
+            if let Some(m) = self.free_models.first() {
+                id = m.id.clone();
+                provider = m.provider_id.clone();
+            }
+        }
+        let short_id = id.rsplit('/').next().unwrap_or(&id).to_string();
+        for m in &self.all_models {
+            let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let mprov = m.get("providerID").and_then(|v| v.as_str()).unwrap_or("");
+            if (mid == id || (mid == short_id && !short_id.is_empty()))
+                && (provider.is_empty() || mprov == provider)
+            {
+                let limit = m
+                    .pointer("/limit/context")
+                    .and_then(|v| v.as_u64())
+                    .filter(|n| *n > 0);
+                let name = m
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                if limit.is_some() || name.is_some() {
+                    return (limit, name);
+                }
+            }
+        }
+        for m in &self.free_models {
+            if m.id == id || m.id == short_id {
+                return (Some(m.context_limit), Some(m.label.clone()));
+            }
+        }
+        (None, None)
+    }
+
+    /// Returns false when the worker should stop.
+    fn handle(&mut self, cmd: Cmd) -> bool {
+        match cmd {
+            Cmd::Shutdown => {
+                self.old_rt.cancel.store(true, Ordering::SeqCst);
+                self.v2_rt.cancel.store(true, Ordering::SeqCst);
+                self.old_rt.stop_current();
+                self.v2_rt.stop_current();
+                if let Some(api) = self.api.clone() {
+                    let _ = crate::warp::restore_route(&api);
+                }
+                return false;
+            }
+            Cmd::Refresh => {
+                if self.engine.is_none() {
+                    self.ensure_engine(false);
+                    if self.api.is_some() {
+                        self.load_models();
+                        self.refresh_sessions(true);
+                    }
+                }
+                if self.api.is_some() {
+                    if !self.models_loaded {
+                        self.load_models();
+                    }
+                    self.refresh_sessions(false);
+                    self.refresh_current();
+                }
+                self.refresh_warp();
+            }
+            Cmd::RefreshWarp => {
+                self.refresh_warp();
+            }
+            Cmd::SelectSession(sid) => {
+                self.current_sid = Some(sid.clone());
+                self.cur_msgs_sig.clear();
+                self.cur_busy = false;
+                self.last_context_sig.clear();
+                self.last_auto_limit_id = None;
+                self.context_sid = None;
+                let mut model = None;
+                let mut directory = None;
+                if let Some(api) = self.api.clone() {
+                    if let Ok(s) = api.session(&sid) {
+                        if let Some(m) = s.get("model").filter(|m| m.is_object()) {
+                            if m.get("id").and_then(|v| v.as_str()).is_some() {
+                                model = Some(m.clone());
+                                self.cur_model = Some(m.clone());
+                            }
+                        }
+                        if let Some(d) = s.pointer("/location/directory").and_then(|v| v.as_str()) {
+                            directory = Some(d.to_string());
+                            self.cur_directory = Some(d.to_string());
+                        }
+                    }
+                }
+                self.emit(Evt::SessionSelected {
+                    sid: sid.clone(),
+                    model,
+                    directory,
+                });
+                self.refresh_current();
+            }
+            Cmd::NewSession(model) => {
+                let Some(api) = self.api.clone() else {
+                    self.emit(Evt::Toast("Движок недоступен.".to_string()));
+                    return true;
+                };
+                let dir = default_dir();
+                let body = json!({
+                    "title": "Новый чат",
+                    "model": model,
+                    "location": { "directory": dir }
+                });
+                match api.create_session(body) {
+                    Ok(s) => {
+                        let sid = s
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if sid.is_empty() {
+                            self.emit(Evt::Toast("Движок не вернул id новой сессии.".to_string()));
+                            return true;
+                        }
+                        self.current_sid = Some(sid.clone());
+                        self.cur_model = Some(model.clone());
+                        self.cur_directory = Some(dir.clone());
+                        self.cur_msgs_sig.clear();
+                        self.cur_messages.clear();
+                        self.cur_busy = false;
+                        self.last_context_sig.clear();
+                        self.last_auto_limit_id = None;
+                        self.context_sid = None;
+                        self.emit(Evt::SessionSelected {
+                            sid: sid.clone(),
+                            model: Some(model),
+                            directory: Some(dir),
+                        });
+                        self.emit(Evt::Current {
+                            sid,
+                            messages: Vec::new(),
+                            busy: false,
+                        });
+                        self.refresh_sessions(false);
+                    }
+                    Err(e) => self.emit(Evt::Toast(format!("Не удалось создать чат: {e}"))),
+                }
+            }
+            Cmd::SendPrompt { sid, model, text } => {
+                let Some(api) = self.api.clone() else {
+                    self.emit(Evt::Toast("Движок недоступен.".to_string()));
+                    return true;
+                };
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    return true;
+                }
+                let sid = match sid.or_else(|| self.current_sid.clone()) {
+                    Some(s) => s,
+                    None => {
+                        // Create a session on the fly.
+                        let dir = default_dir();
+                        let body = json!({
+                            "title": "Новый чат",
+                            "model": model,
+                            "location": { "directory": dir }
+                        });
+                        match api.create_session(body) {
+                            Ok(s) => {
+                                let new_sid = s
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                if new_sid.is_empty() {
+                                    self.emit(Evt::Toast("Движок не вернул id сессии.".to_string()));
+                                    return true;
+                                }
+                                self.current_sid = Some(new_sid.clone());
+                                self.cur_model = Some(model.clone());
+                                self.cur_directory = Some(dir.clone());
+                                self.cur_msgs_sig.clear();
+                                self.last_context_sig.clear();
+                                self.emit(Evt::SessionSelected {
+                                    sid: new_sid.clone(),
+                                    model: Some(model.clone()),
+                                    directory: Some(dir),
+                                });
+                                new_sid
+                            }
+                            Err(e) => {
+                                self.emit(Evt::Toast(format!("Не удалось создать чат: {e}")));
+                                return true;
+                            }
+                        }
+                    }
+                };
+                if self.cur_model.as_ref() != Some(&model) {
+                    if let Err(e) = api.set_model(&sid, &model) {
+                        self.emit(Evt::Toast(format!("Модель: {e}")));
+                    } else {
+                        self.cur_model = Some(model.clone());
+                    }
+                }
+                match api.prompt(&sid, &text) {
+                    Ok(_) => {
+                        self.cur_msgs_sig.clear();
+                        self.emit(Evt::Toast("Запрос отправлен.".to_string()));
+                    }
+                    Err(e) => {
+                        self.emit(Evt::Toast(format!("Не удалось отправить: {e}")));
+                        let slim: Vec<Value> = self.cur_messages.iter().map(slim_message).collect();
+                        self.emit(Evt::Current { sid, messages: slim, busy: false });
+                    }
+                }
+            }
+            Cmd::StopSession => {
+                if let (Some(api), Some(sid)) = (self.api.clone(), self.current_sid.clone()) {
+                    if let Err(e) = api.interrupt(&sid) {
+                        self.emit(Evt::Toast(format!("Стоп: {e}")));
+                    }
+                }
+            }
+            Cmd::SetModel(model) => {
+                self.cur_model = Some(model.clone());
+                self.refresh_warp();
+            }
+            Cmd::LoadContext { sid } => {
+                let sid = sid.or_else(|| self.current_sid.clone());
+                if let Some(sid) = sid {
+                    self.context_sid = Some(sid.clone());
+                    self.emit_context(&sid, false);
+                } else {
+                    self.emit(Evt::Toast("Сначала выберите чат.".to_string()));
+                }
+            }
+            Cmd::WarpOldConnect { new_profile } => self.start_old_connect(new_profile, None),
+            Cmd::WarpOldDisconnect => {
+                if let Some(api) = self.api.clone() {
+                    match warp_disconnect(&self.old_rt, &api) {
+                        Ok(_) => self.emit(Evt::Toast("WARP Direct отключён.".to_string())),
+                        Err(e) => self.emit(Evt::Toast(format!("WARP Direct: {e}"))),
+                    }
+                } else {
+                    let _ = self.old_rt.stop_current();
+                }
+                self.refresh_warp();
+            }
+            Cmd::WarpV2Rotate => self.start_v2_rotation(false),
+            Cmd::WarpV2Disconnect => {
+                if let Some(api) = self.api.clone() {
+                    match warp_disconnect(&self.v2_rt, &api) {
+                        Ok(_) => self.emit(Evt::Toast("WARP Direct V2 отключается...".to_string())),
+                        Err(e) => self.emit(Evt::Toast(format!("WARP Direct V2: {e}"))),
+                    }
+                } else {
+                    let _ = self.v2_rt.stop_current();
+                }
+                self.refresh_warp();
+            }
+            Cmd::WarpV2Cancel => {
+                warp_cancel(&self.v2_rt);
+                self.refresh_warp();
+            }
+            Cmd::WarpV2SaveSettings(settings) => {
+                let s = settings.normalized();
+                match save_settings(&s) {
+                    Ok(_) => {
+                        self.emit(Evt::Toast("Настройки WARP Direct V2 сохранены.".to_string()));
+                    }
+                    Err(e) => self.emit(Evt::Toast(e)),
+                }
+                self.refresh_warp();
+            }
+            Cmd::WarpV2ForgetUsed => {
+                if self.v2_rt.busy() {
+                    self.emit(Evt::Toast(
+                        "Нельзя очистить список, пока идёт смена IP.".to_string(),
+                    ));
+                } else {
+                    match forget_used() {
+                        Ok(_) => self.emit(Evt::Toast(
+                            "Список использованных IP очищен — можно использовать их снова."
+                                .to_string(),
+                        )),
+                        Err(e) => self.emit(Evt::Toast(e)),
+                    }
+                }
+                self.refresh_warp();
+            }
+            Cmd::ShieldSetMode(mode) => {
+                let prefs = vpn::ShieldPrefs { mode }.normalized();
+                match vpn::save_shield_prefs(&prefs) {
+                    Ok(_) => {
+                        self.shield.mode = prefs.mode.clone();
+                        // Probe the newly selected mode right away.
+                        if prefs.mode == vpn::MODE_XVPN {
+                            self.last_xvpn_probe = None;
+                        }
+                        if prefs.mode == vpn::MODE_NODRAMA {
+                            self.last_drama_probe = None;
+                        }
+                    }
+                    Err(e) => self.emit(Evt::Toast(e)),
+                }
+                self.refresh_warp();
+            }
+            Cmd::ShieldResetNow => {
+                if !self.engine_ready() {
+                    self.emit(Evt::Toast(
+                        "Движок ещё не готов — подождите пару секунд".to_string(),
+                    ));
+                    return true;
+                }
+                let mode = self.shield.mode.clone();
+                match mode.as_str() {
+                    vpn::MODE_XVPN => self.start_xvpn_action(true, self.current_sid.clone()),
+                    vpn::MODE_NODRAMA => self.start_drama_action("connect", true),
+                    vpn::MODE_WARP => self.start_old_connect(true, self.current_sid.clone()),
+                    _ => self.start_v2_rotation(true),
+                }
+            }
+            Cmd::ShieldConnectNow => {
+                if !self.engine_ready()
+                    && matches!(self.shield.mode.as_str(), vpn::MODE_WARP | vpn::MODE_WARP_V2)
+                {
+                    self.emit(Evt::Toast(
+                        "Движок ещё не готов — подождите пару секунд".to_string(),
+                    ));
+                    return true;
+                }
+                let mode = self.shield.mode.clone();
+                match mode.as_str() {
+                    vpn::MODE_XVPN => self.start_xvpn_action(false, None),
+                    vpn::MODE_NODRAMA => self.start_drama_action("connect", false),
+                    vpn::MODE_WARP => {
+                        let connected = status_of(&self.old_rt, "WARP Direct", false).connected;
+                        if connected || self.old_rt.busy() {
+                            self.emit(Evt::Toast(
+                                "WARP Direct уже подключён — проверяю соединение…".to_string(),
+                            ));
+                            self.refresh_warp();
+                        } else {
+                            self.start_old_connect(false, None);
+                        }
+                    }
+                    _ => {
+                        if self.v2_rt.busy() {
+                            return true;
+                        }
+                        let connected =
+                            status_of(&self.v2_rt, "WARP Direct V2", false).connected;
+                        if connected {
+                            self.emit(Evt::Toast(
+                                "WARP Direct V2 уже подключён — проверяю соединение…".to_string(),
+                            ));
+                            self.refresh_warp();
+                        } else {
+                            self.start_v2_rotation(false);
+                        }
+                    }
+                }
+            }
+            Cmd::ShieldDisconnect => {
+                let mode = self.shield.mode.clone();
+                match mode.as_str() {
+                    vpn::MODE_NODRAMA => self.start_drama_action("disconnect", false),
+                    vpn::MODE_WARP => {
+                        if let Some(api) = self.api.clone() {
+                            match warp_disconnect(&self.old_rt, &api) {
+                                Ok(_) => self.emit(Evt::Toast("WARP Direct отключён.".to_string())),
+                                Err(e) => self.emit(Evt::Toast(format!("WARP Direct: {e}"))),
+                            }
+                        } else {
+                            let _ = self.old_rt.stop_current();
+                        }
+                        self.refresh_warp();
+                    }
+                    vpn::MODE_WARP_V2 => {
+                        if let Some(api) = self.api.clone() {
+                            match warp_disconnect(&self.v2_rt, &api) {
+                                Ok(_) => self.emit(Evt::Toast(
+                                    "WARP Direct V2 отключается...".to_string(),
+                                )),
+                                Err(e) => {
+                                    self.emit(Evt::Toast(format!("WARP Direct V2: {e}")))
+                                }
+                            }
+                        } else {
+                            let _ = self.v2_rt.stop_current();
+                        }
+                        self.refresh_warp();
+                    }
+                    _ => {
+                        self.emit(Evt::Toast(
+                            "X-VPN отключается только перезапуском (кнопка Connect / Reset)."
+                                .to_string(),
+                        ));
+                    }
+                }
+            }
+            Cmd::DramaSetup => self.start_drama_setup(),
+            Cmd::ShieldVisible(visible) => {
+                let was = self.shield_visible;
+                self.shield_visible = visible;
+                if visible && !was {
+                    // Fresh status as soon as the modal opens.
+                    self.last_xvpn_probe = None;
+                    self.last_drama_probe = None;
+                    self.refresh_warp();
+                }
+            }
+            Cmd::XvpnProbeDone(st) => {
+                self.xvpn_probing = false;
+                self.shield.xvpn_error = if st.error.is_some() {
+                    st.error.clone()
+                } else {
+                    None
+                };
+                self.shield.xvpn = st;
+                self.last_xvpn_probe = Some(Instant::now());
+                self.refresh_warp();
+            }
+            Cmd::DramaProbeDone(st) => {
+                self.drama_probing = false;
+                self.shield.drama = st;
+                self.last_drama_probe = Some(Instant::now());
+                self.refresh_warp();
+            }
+            Cmd::ShieldActionDone {
+                mode,
+                ok,
+                message,
+                resume_sid,
+                xvpn,
+                drama,
+            } => {
+                let mut final_msg = message;
+                if mode == vpn::MODE_XVPN {
+                    self.shield.xvpn_busy = false;
+                    if let Some(st) = xvpn {
+                        self.shield.xvpn_error = if st.error.is_some() {
+                            st.error.clone()
+                        } else {
+                            None
+                        };
+                        self.shield.xvpn = st;
+                        self.last_xvpn_probe = Some(Instant::now());
+                    }
+                } else if mode == vpn::MODE_NODRAMA {
+                    self.shield.drama_busy = None;
+                    if let Some(st) = drama {
+                        if !st.ok && st.error.is_some() {
+                            self.shield.drama_error = st.error.clone();
+                        } else {
+                            self.shield.drama_error = None;
+                        }
+                        self.shield.drama = st;
+                        self.last_drama_probe = Some(Instant::now());
+                    } else {
+                        if !ok {
+                            self.shield.drama_error = Some(final_msg.clone());
+                        }
+                        self.last_drama_probe = None;
+                    }
+                }
+                if ok {
+                    if let (Some(sid), Some(api)) =
+                        (resume_sid.as_deref(), self.api.clone())
+                    {
+                        match api.continue_chat(sid, &mode) {
+                            Ok(_) => final_msg.push_str(" · чат продолжен"),
+                            Err(e) => {
+                                final_msg.push_str(&format!(" · чат не продолжился: {e}"))
+                            }
+                        }
+                    }
+                }
+                let title = if mode == vpn::MODE_XVPN {
+                    "X-VPN"
+                } else {
+                    "NoDramaVPN"
+                };
+                self.emit(Evt::ShieldDone {
+                    title: title.to_string(),
+                    ok,
+                    message: final_msg,
+                });
+                self.refresh_warp();
+            }
+        }
+        true
+    }
+
+    fn engine_ready(&self) -> bool {
+        self.api.is_some()
+    }
+}
+
+pub fn default_dir() -> String {
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let docs = std::path::PathBuf::from(&home).join("Documents");
+        if docs.is_dir() {
+            return docs.display().to_string();
+        }
+        return std::path::PathBuf::from(home).display().to_string();
+    }
+    std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| ".".to_string())
+}
+
+fn messages_sig(raw: &[Value], busy: bool) -> String {
+    let mut h = DefaultHasher::new();
+    busy.hash(&mut h);
+    for m in raw {
+        m.get("id").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+        m.get("type").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+        m.get("finish").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+        m.get("outcome").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+        m.pointer("/time/created").and_then(|v| v.as_u64()).unwrap_or(0).hash(&mut h);
+        if let Some(e) = m.get("error") {
+            e.get("type").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+            e.get("message").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+        }
+        if let Some(c) = m.get("content").and_then(|v| v.as_array()) {
+            c.len().hash(&mut h);
+            for part in c {
+                part.get("type").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+                part.get("name").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+                part.pointer("/state/status").and_then(|v| v.as_str()).unwrap_or("").hash(&mut h);
+                let len = part
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.len())
+                    .or_else(|| {
+                        part.pointer("/state/content")
+                            .map(|v| v.to_string().len())
+                    })
+                    .unwrap_or(0);
+                len.hash(&mut h);
+            }
+        }
+    }
+    format!("{:x}", h.finish())
+}
+
+fn context_sig(d: &ContextData) -> String {
+    let mut s = format!(
+        "{}:{}:{}:{}:{}:{}",
+        d.sid,
+        d.measured,
+        d.limit,
+        d.buckets.len(),
+        d.steps.len(),
+        d.cache_read
+    );
+    for b in &d.buckets {
+        s.push_str(&format!("|{}:{}", b.id, b.tokens));
+    }
+    s
+}
+
+fn truncate_str(s: &str, max_chars: usize) -> Value {
+    if s.chars().count() <= max_chars {
+        Value::String(s.to_string())
+    } else {
+        let cut: String = s.chars().take(max_chars).collect();
+        Value::String(format!("{cut}\n… [обрезано для отображения]"))
+    }
+}
+
+fn slim_value(v: &Value, max_chars: usize) -> Value {
+    match v {
+        Value::String(s) => truncate_str(s, max_chars),
+        Value::Array(a) => Value::Array(a.iter().map(|x| slim_value(x, max_chars)).collect()),
+        Value::Object(o) => {
+            let mut out = serde_json::Map::new();
+            for (k, val) in o {
+                // metadata can be huge and is not needed by the chat renderer
+                if k == "metadata" {
+                    continue;
+                }
+                out.insert(k.clone(), slim_value(val, max_chars));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn slim_message(m: &Value) -> Value {
+    match m {
+        Value::Object(o) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in o {
+                match k.as_str() {
+                    "metadata" => {}
+                    "content" | "files" | "error" => {
+                        out.insert(k.clone(), slim_value(v, 6000));
+                    }
+                    "text" => {
+                        out.insert(k.clone(), slim_value(v, 12000));
+                    }
+                    _ => {
+                        out.insert(k.clone(), slim_value(v, 6000));
+                    }
+                }
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
