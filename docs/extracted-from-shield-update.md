@@ -56,9 +56,9 @@ pet:    { enabled: true, color: "sapphire", size: "medium", personality: "playfu
 | `magenta` | Маджента | `#f45bd6` | `neon` |
 | `onyx` | Оникс | `#7f8bc4` | `obsidian` |
 
-В DR1XXCode выбор цвета добавлен в поповер «Звёздочка, звуки и анимация», хранится в
-`appearance.json` как `star_color` (сброс возвращает `sapphire`); подсказка темы выводится
-тостом при выборе цвета.
+В DR1XXCode выбор цвета находится в окне «Звёздочка, звуки и анимация» → «Звёздочка»,
+хранится в `appearance.json` как `star_color` (сброс возвращает `sapphire`); подсказка темы
+выводится тостом при выборе цвета, а сам кристалл перекрашивается теми же фильтрами.
 
 Остальные пресеты:
 
@@ -77,6 +77,31 @@ pet:    { enabled: true, color: "sapphire", size: "medium", personality: "playfu
 7–16 февраля — сердечки, 24–31 октября — тыква, 25.12–3.01 — шапка Санты), шалаш из блоков
 нижней панели (`version`, `star`, `status`, `theme`, `update`), мастер реплик, экспорт/импорт
 JSON, поиск по настройкам, голосовой ввод (только Windows).
+
+### 2.1. Сама звёздочка: арт, глаза и реплики
+
+- **Арт питомца**: `PET_STAR_IMAGE` в `ollie-shield-protocol.js` — WebP 384×384 RGBA (32 078 байт,
+  data-URI внутри exe). В DR1XXCode извлечён в `assets/star_pet.webp` и `assets/star_pet.rgba`
+  (сырой RGBA, встроен в бинарник), цвета применяются фильтрами из `PET_COLORS`
+  (hue-rotate/saturate/brightness/contrast) прямо в `app.rs`.
+- **Глаза**: `PET_EYE` — левый `cx=48.24`, правый `cx=66.74`, `cy=63.3`, `rx=3.95`, `ry=9.55`
+  в системе 120×120; зрачок `2.15×4.55` цвета `#13246e` со бликом. В DR1XXCode глаза
+  рисуются поверх арта и следят за курсором (`pet.eyeTracking`), мигают каждые 2.6–6.8 с.
+- **Реплики**: `PET_PHRASES`, `PET_PHRASES_RU` (45 категорий, 165 фраз), `PET_PHRASES_RUDE` /
+  `_RU` (43 категории), `PET_PHRASES_TSUNDERE` / `_RU` (35 категорий). В
+  `assets/star_phrases.json` вынесены русские каталоги `playful` / `rude` / `tsundere`;
+  `app.rs` использует их для облачков (приветствие, пинок, перетаскивание, сальто, прогулка,
+  смена темы и т.д.), с подстановкой `{name}`, `{theme}`, `{block}` и подписью кастомного имени.
+- **Поведение из обновления**: плавающий питомец поверх окна, перетаскивание, двойной клик —
+  сальто, прогулки по углам (`petWanderDelay`: chill 19–36 с, dramatic 13–26 с, rude 9–19 с,
+  иначе 10–21 с; множители off/rare ×2.4/often ×0.5), простой/болтливость (quiet ×0.18,
+  chatty ×1.75), реакция на смену темы, звуки питомца.
+- **Настройки**: `UI_DEFAULTS` из обновления перенесены один-в-один в `AppPrefs` и
+  `appearance.json` (`star_name`, `star_size`, `star_personality`, `star_chattiness`,
+  `star_wander`, `star_comments`, `star_events`, `star_eyes`, `star_mood_glow`,
+  `star_seasonal`, `star_snow_pile`, `star_hat_auto`, `sounds_ui`, `sounds_pet`,
+  `sounds_volume`, `sounds_pack`, `motion_style`, `motion_respect`, `star_x`, `star_y`).
+  Окно «Звёздочка, звуки и анимация» повторяет вкладки и формулировки обновления.
 
 ## 3. Модели
 

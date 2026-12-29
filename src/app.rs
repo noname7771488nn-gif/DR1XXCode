@@ -356,7 +356,7 @@ fn badge_bg() -> Color32 {
 // Appearance + companion preferences (appearance.json)
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct AppPrefs {
     theme: String,
     star: bool,
@@ -365,6 +365,27 @@ struct AppPrefs {
     /// Companion crystal color (Sapphire, Ruby, Diamond, ...). Extracted from
     /// the Shield Protocol 2.1 "Star, sounds & motion" settings.
     star_color: String,
+    // ---- Full "Star, sounds & motion" settings (Shield Protocol 2.1) ----
+    star_name: String,
+    star_size: String,
+    star_personality: String,
+    star_chattiness: String,
+    star_wander: String,
+    star_comments: bool,
+    star_events: bool,
+    star_eyes: bool,
+    star_mood_glow: bool,
+    star_seasonal: bool,
+    star_snow_pile: bool,
+    star_hat_auto: bool,
+    sounds_ui: bool,
+    sounds_pet: bool,
+    sounds_volume: u8,
+    sounds_pack: String,
+    motion_style: String,
+    motion_respect: bool,
+    star_x: Option<f32>,
+    star_y: Option<f32>,
 }
 
 impl Default for AppPrefs {
@@ -375,6 +396,26 @@ impl Default for AppPrefs {
             sounds: true,
             motion: true,
             star_color: "sapphire".to_string(),
+            star_name: String::new(),
+            star_size: "medium".to_string(),
+            star_personality: "playful".to_string(),
+            star_chattiness: "normal".to_string(),
+            star_wander: "normal".to_string(),
+            star_comments: true,
+            star_events: true,
+            star_eyes: true,
+            star_mood_glow: true,
+            star_seasonal: true,
+            star_snow_pile: true,
+            star_hat_auto: true,
+            sounds_ui: true,
+            sounds_pet: true,
+            sounds_volume: 55,
+            sounds_pack: "crystal".to_string(),
+            motion_style: "balanced".to_string(),
+            motion_respect: true,
+            star_x: None,
+            star_y: None,
         }
     }
 }
@@ -392,6 +433,57 @@ const STAR_COLORS: &[(&str, &str, &str, u32)] = &[
     ("onyx", "Оникс", "obsidian", 0x7f8bc4),
 ];
 
+const STAR_SIZES: &[(&str, &str)] = &[
+    ("small", "Маленькая · 88px"),
+    ("medium", "Средняя · 112px"),
+    ("large", "Большая · 136px"),
+];
+const STAR_PERSONALITIES: &[(&str, &str)] = &[
+    ("playful", "Игривый"),
+    ("chill", "Спокойный"),
+    ("dramatic", "Драматичный"),
+    ("rude", "Грубиян"),
+    ("tsundere", "Цундере"),
+];
+const STAR_CHATTINESS: &[(&str, &str)] = &[
+    ("quiet", "Молчаливая"),
+    ("normal", "Обычная"),
+    ("chatty", "Болтливая"),
+];
+const STAR_WANDER_RATES: &[(&str, &str)] = &[
+    ("off", "Выкл"),
+    ("rare", "Редко"),
+    ("normal", "Обычно"),
+    ("often", "Часто"),
+];
+const STAR_SOUND_PACKS: &[(&str, &str)] = &[
+    ("crystal", "Кристалл"),
+    ("soft", "Мягкий"),
+    ("arcade", "Аркада"),
+];
+const STAR_MOTION_STYLES: &[(&str, &str)] = &[
+    ("subtle", "Деликатный"),
+    ("balanced", "Сбалансированный"),
+    ("playful", "Игривый"),
+];
+
+fn star_size_px(id: &str) -> f32 {
+    match id {
+        "small" => 88.0,
+        "large" => 136.0,
+        _ => 112.0,
+    }
+}
+
+fn opt_label(list: &[(&'static str, &'static str)], id: &str) -> &'static str {
+    list.iter().find(|e| e.0 == id).map(|e| e.1).unwrap_or("")
+}
+
+fn cycle_opt(list: &[(&'static str, &'static str)], cur: &str) -> String {
+    let idx = list.iter().position(|e| e.0 == cur).unwrap_or(0);
+    list[(idx + 1) % list.len()].0.to_string()
+}
+
 fn star_color_entry(id: &str) -> &'static (&'static str, &'static str, &'static str, u32) {
     STAR_COLORS
         .iter()
@@ -402,6 +494,99 @@ fn star_color_entry(id: &str) -> &'static (&'static str, &'static str, &'static 
 fn star_color_tint(id: &str) -> Color32 {
     let hex = star_color_entry(id).3;
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+// ---------------------------------------------------------------------------
+// Star pet art (extracted from olliEcode-Shield-Protocol-Setup.exe)
+// ---------------------------------------------------------------------------
+
+const STAR_PET_DIM: usize = 384;
+static STAR_PET_RGBA: &[u8] = include_bytes!("../assets/star_pet.rgba");
+static STAR_PHRASES_JSON: &str = include_str!("../assets/star_phrases.json");
+
+/// CSS-like filters from the update's PET_COLORS: (hue deg, saturate,
+/// brightness, contrast).
+fn star_filter_params(id: &str) -> (f32, f32, f32, f32) {
+    match id {
+        "ruby" => (115.0, 1.15, 1.0, 1.0),
+        "diamond" => (0.0, 0.2, 1.2, 0.92),
+        "amethyst" => (35.0, 1.15, 1.0, 1.0),
+        "gold" => (165.0, 1.2, 1.08, 1.0),
+        "emerald" => (250.0, 1.1, 1.0, 1.0),
+        "magenta" => (72.0, 1.2, 1.0, 1.0),
+        "onyx" => (0.0, 0.18, 0.62, 1.15),
+        _ => (0.0, 1.05, 1.0, 1.0),
+    }
+}
+
+fn rgb_to_hsv(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let d = max - min;
+    let h = if d <= 1e-6 {
+        0.0
+    } else if (max - r).abs() <= 1e-6 {
+        ((g - b) / d).rem_euclid(6.0) / 6.0
+    } else if (max - g).abs() <= 1e-6 {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    let s = if max <= 1e-6 { 0.0 } else { d / max };
+    (h, s, max)
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
+    let h = h.rem_euclid(1.0);
+    let i = (h * 6.0).floor() as i32;
+    let f = h * 6.0 - i as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match i.rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+}
+
+/// Apply the update's per-color filters to the reference crystal-star image.
+fn tint_star_rgba(id: &str) -> Vec<u8> {
+    let (hue_deg, sat_mul, bright, contrast) = star_filter_params(id);
+    let hue_shift = hue_deg / 360.0;
+    let mut out = STAR_PET_RGBA.to_vec();
+    if hue_shift == 0.0
+        && (sat_mul - 1.05).abs() < 0.001
+        && (bright - 1.0).abs() < 0.001
+        && (contrast - 1.0).abs() < 0.001
+    {
+        return out; // sapphire: reference art as-is
+    }
+    for px in out.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            continue;
+        }
+        let (mut h, mut s, mut v) = rgb_to_hsv(
+            px[0] as f32 / 255.0,
+            px[1] as f32 / 255.0,
+            px[2] as f32 / 255.0,
+        );
+        h = (h + hue_shift).rem_euclid(1.0);
+        s = (s * sat_mul).clamp(0.0, 1.0);
+        v = (v * bright).clamp(0.0, 1.0);
+        let (r, g, b) = hsv_to_rgb(h, s, v);
+        let adj = |x: f32| -> u8 {
+            let c = (x - 0.5) * contrast + 0.5;
+            (c.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
+        px[0] = adj(r);
+        px[1] = adj(g);
+        px[2] = adj(b);
+    }
+    out
 }
 
 fn app_data_dir() -> std::path::PathBuf {
@@ -457,6 +642,46 @@ fn load_prefs() -> AppPrefs {
             p.star_color = c.to_string();
         }
     }
+    if let Some(n) = v.get("star_name").and_then(|x| x.as_str()) {
+        p.star_name = n.chars().take(20).collect();
+    }
+    let pick = |key: &str, list: &[(&str, &str)], cur: &mut String| {
+        if let Some(x) = v.get(key).and_then(|x| x.as_str()) {
+            if list.iter().any(|e| e.0 == x) {
+                *cur = x.to_string();
+            }
+        }
+    };
+    pick("star_size", STAR_SIZES, &mut p.star_size);
+    pick("star_personality", STAR_PERSONALITIES, &mut p.star_personality);
+    pick("star_chattiness", STAR_CHATTINESS, &mut p.star_chattiness);
+    pick("star_wander", STAR_WANDER_RATES, &mut p.star_wander);
+    pick("sounds_pack", STAR_SOUND_PACKS, &mut p.sounds_pack);
+    pick("motion_style", STAR_MOTION_STYLES, &mut p.motion_style);
+    let flag = |key: &str, cur: &mut bool| {
+        if let Some(b) = v.get(key).and_then(|x| x.as_bool()) {
+            *cur = b;
+        }
+    };
+    flag("star_comments", &mut p.star_comments);
+    flag("star_events", &mut p.star_events);
+    flag("star_eyes", &mut p.star_eyes);
+    flag("star_mood_glow", &mut p.star_mood_glow);
+    flag("star_seasonal", &mut p.star_seasonal);
+    flag("star_snow_pile", &mut p.star_snow_pile);
+    flag("star_hat_auto", &mut p.star_hat_auto);
+    flag("sounds_ui", &mut p.sounds_ui);
+    flag("sounds_pet", &mut p.sounds_pet);
+    flag("motion_respect", &mut p.motion_respect);
+    if let Some(n) = v.get("sounds_volume").and_then(|x| x.as_u64()) {
+        p.sounds_volume = n.min(100) as u8;
+    }
+    if let Some(x) = v.get("star_x").and_then(|x| x.as_f64()) {
+        p.star_x = Some(x as f32);
+    }
+    if let Some(y) = v.get("star_y").and_then(|x| x.as_f64()) {
+        p.star_y = Some(y as f32);
+    }
     p
 }
 
@@ -471,6 +696,26 @@ fn save_prefs(p: &AppPrefs) {
         "sounds": p.sounds,
         "motion": p.motion,
         "star_color": p.star_color,
+        "star_name": p.star_name,
+        "star_size": p.star_size,
+        "star_personality": p.star_personality,
+        "star_chattiness": p.star_chattiness,
+        "star_wander": p.star_wander,
+        "star_comments": p.star_comments,
+        "star_events": p.star_events,
+        "star_eyes": p.star_eyes,
+        "star_mood_glow": p.star_mood_glow,
+        "star_seasonal": p.star_seasonal,
+        "star_snow_pile": p.star_snow_pile,
+        "star_hat_auto": p.star_hat_auto,
+        "sounds_ui": p.sounds_ui,
+        "sounds_pet": p.sounds_pet,
+        "sounds_volume": p.sounds_volume,
+        "sounds_pack": p.sounds_pack,
+        "motion_style": p.motion_style,
+        "motion_respect": p.motion_respect,
+        "star_x": p.star_x,
+        "star_y": p.star_y,
     });
     let _ = std::fs::write(
         &path,
@@ -515,6 +760,30 @@ fn play_notify_sound(error: bool) {
         MessageBeep(if error { 0x10 } else { 0x40 });
     }
 }
+
+/// Sound-pack flavoured beep (crystal / soft / arcade) from the update's
+/// sounds.pack setting. On Windows picks a distinct system sound per pack.
+#[cfg(windows)]
+fn play_pack_sound(pack: &str, pet: bool) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBeep(u_type: u32) -> i32;
+    }
+    let kind = match (pack, pet) {
+        ("soft", false) => 0x20,
+        ("soft", true) => 0x40,
+        ("arcade", false) => 0x30,
+        ("arcade", true) => 0x20,
+        (_, false) => 0x40,
+        (_, true) => 0x30,
+    };
+    unsafe {
+        MessageBeep(kind);
+    }
+}
+
+#[cfg(not(windows))]
+fn play_pack_sound(_pack: &str, _pet: bool) {}
 
 #[cfg(not(windows))]
 fn play_notify_sound(_error: bool) {}
@@ -2889,6 +3158,29 @@ pub struct App {
     star_chat_msgs: Vec<(bool, String)>,
     star_reply_idx: usize,
     theme_changed: bool,
+    // ---- Star pet (art + settings extracted from Shield Protocol 2.1) ----
+    star_tex: Vec<Option<egui::TextureHandle>>,
+    star_tab: u8,
+    pet_pos: Option<egui::Pos2>,
+    pet_pointer_off: egui::Vec2,
+    pet_dragging: bool,
+    pet_drag_moved: bool,
+    pet_wander: Option<(egui::Pos2, egui::Pos2, Instant)>,
+    pet_next_wander: Option<Instant>,
+    pet_bubble: Option<(String, Instant)>,
+    pet_last_phrase: String,
+    pet_last_react: Instant,
+    pet_last_click: Option<Instant>,
+    pet_flip_at: Option<Instant>,
+    pet_pop_at: Option<Instant>,
+    pet_emotion: String,
+    pet_emotion_until: Option<Instant>,
+    pet_next_blink: Instant,
+    pet_blink_until: Option<Instant>,
+    pet_next_idle: Instant,
+    pet_greeted: bool,
+    pet_rng: u64,
+    pet_started: Instant,
     // ---- In-app updates (GitHub Releases)
     update_latest: Option<String>,
     update_url: Option<String>,
@@ -2906,6 +3198,14 @@ impl App {
         setup_style(&cc.egui_ctx);
         let backend = crate::worker::start();
         let now = Instant::now();
+        let pet_seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9_7f4a_7c15);
+        let pet_pos = match (prefs.star_x, prefs.star_y) {
+            (Some(x), Some(y)) => Some(egui::pos2(x, y)),
+            _ => None,
+        };
         let (model_favorites, model_recent) = load_model_prefs();
         Self {
             backend,
@@ -2978,6 +3278,28 @@ impl App {
             star_chat_msgs: Vec::new(),
             star_reply_idx: 0,
             theme_changed: false,
+            star_tex: vec![None; STAR_COLORS.len()],
+            star_tab: 0,
+            pet_pos,
+            pet_pointer_off: egui::Vec2::ZERO,
+            pet_dragging: false,
+            pet_drag_moved: false,
+            pet_wander: None,
+            pet_next_wander: None,
+            pet_bubble: None,
+            pet_last_phrase: String::new(),
+            pet_last_react: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
+            pet_last_click: None,
+            pet_flip_at: None,
+            pet_pop_at: None,
+            pet_emotion: "happy".to_string(),
+            pet_emotion_until: None,
+            pet_next_blink: now + Duration::from_millis(2600),
+            pet_blink_until: None,
+            pet_next_idle: now + Duration::from_secs(26),
+            pet_greeted: false,
+            pet_rng: pet_seed | 1,
+            pet_started: now,
             update_latest: None,
             update_url: None,
             update_checking: false,
@@ -9241,6 +9563,176 @@ fn popover_backdrop(ctx: &egui::Context, id: &'static str) -> bool {
     clicked
 }
 
+/// Row used in the "Звёздочка, звуки и анимация" dialog: title + wrapped
+/// description on the left, a control slot on the right. Returns the full row
+/// rect, the control rect and a painter.
+fn star_setting_row(
+    ui: &mut egui::Ui,
+    width: f32,
+    title: &str,
+    desc: &str,
+    ctrl_w: f32,
+) -> (egui::Rect, egui::Rect, egui::Painter) {
+    let desc_area_w = (width - ctrl_w - 44.0).max(180.0);
+    let galley = ui.painter().layout(
+        desc.to_string(),
+        FontId::proportional(11.0),
+        text_muted(),
+        desc_area_w,
+    );
+    let row_h = (10.0 + 16.0 + 4.0 + galley.size().y + 10.0).max(54.0);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), Sense::hover());
+    let p = ui.painter().clone();
+    p.text(
+        egui::pos2(rect.left() + 4.0, rect.top() + 10.0),
+        Align2::LEFT_TOP,
+        title,
+        font_semibold(12.5),
+        text_strong(),
+    );
+    p.galley(
+        egui::pos2(rect.left() + 4.0, rect.top() + 29.0),
+        galley,
+        text_muted(),
+    );
+    p.line_segment(
+        [
+            egui::pos2(rect.left(), rect.bottom() - 0.5),
+            egui::pos2(rect.right(), rect.bottom() - 0.5),
+        ],
+        Stroke::new(1.0, alpha(border(), 130)),
+    );
+    let ctrl = egui::Rect::from_min_size(
+        egui::pos2(rect.right() - ctrl_w, rect.top() + (row_h - 30.0) * 0.5),
+        egui::vec2(ctrl_w, 30.0),
+    );
+    (rect, ctrl, p)
+}
+
+fn star_draw_switch(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    ctrl: egui::Rect,
+    id: &str,
+    on: bool,
+) -> bool {
+    let sw = egui::Rect::from_min_size(
+        egui::pos2(ctrl.right() - 44.0, ctrl.center().y - 11.0),
+        egui::vec2(40.0, 22.0),
+    );
+    let resp = ui
+        .interact(ctrl, ui.id().with(id), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    p.rect_filled(sw, 11.0, if on { accent() } else { track() });
+    p.rect_stroke(
+        sw,
+        11.0,
+        Stroke::new(1.0, if on { accent() } else { border() }),
+        egui::StrokeKind::Inside,
+    );
+    let kx = if on { sw.right() - 11.0 } else { sw.left() + 11.0 };
+    p.circle_filled(
+        egui::pos2(kx, sw.center().y),
+        8.0,
+        if on { on_accent() } else { text_faint() },
+    );
+    resp.clicked()
+}
+
+fn star_draw_select(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    ctrl: egui::Rect,
+    id: &str,
+    label: &str,
+) -> bool {
+    let resp = ui
+        .interact(ctrl, ui.id().with(id), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hov = resp.hovered();
+    p.rect_filled(ctrl, 9.0, if hov { mix(card2(), accent(), 0.10) } else { card2() });
+    p.rect_stroke(
+        ctrl,
+        9.0,
+        Stroke::new(
+            1.0,
+            if hov {
+                mix(border(), accent(), 0.55)
+            } else {
+                border()
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        egui::pos2(ctrl.left() + 12.0, ctrl.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font_semibold(11.5),
+        text_strong(),
+    );
+    let cx = ctrl.right() - 15.0;
+    let cy = ctrl.center().y;
+    p.line_segment(
+        [egui::pos2(cx - 4.0, cy - 2.0), egui::pos2(cx, cy + 2.2)],
+        Stroke::new(1.5, text_muted()),
+    );
+    p.line_segment(
+        [egui::pos2(cx, cy + 2.2), egui::pos2(cx + 4.0, cy - 2.0)],
+        Stroke::new(1.5, text_muted()),
+    );
+    resp.clicked()
+}
+
+fn star_draw_button(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    id: &str,
+    label: &str,
+    primary: bool,
+) -> bool {
+    let resp = ui
+        .interact(rect, ui.id().with(id), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hov = resp.hovered();
+    let p = ui.painter();
+    let (fill, txt, stroke) = if primary {
+        (
+            if hov { accent_hover() } else { accent() },
+            on_accent(),
+            accent(),
+        )
+    } else {
+        (
+            if hov {
+                mix(card2(), accent(), 0.14)
+            } else {
+                card2()
+            },
+            if hov { text_strong() } else { text_muted() },
+            if hov {
+                mix(border(), accent(), 0.5)
+            } else {
+                border()
+            },
+        )
+    };
+    p.rect_filled(rect, 9.0, fill);
+    if !primary {
+        p.rect_stroke(rect, 9.0, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    }
+    let g = p.layout_no_wrap(label.to_string(), font_semibold(11.5), txt);
+    p.galley(
+        egui::pos2(
+            rect.center().x - g.size().x * 0.5,
+            rect.center().y - g.size().y * 0.5,
+        ),
+        g,
+        txt,
+    );
+    resp.clicked()
+}
+
 fn paint_sparkle(p: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
     let w = r * 0.28;
     p.add(egui::Shape::convex_polygon(
@@ -9435,6 +9927,623 @@ fn chip_button(ui: &mut egui::Ui, label: &str) -> bool {
     resp.clicked()
 }
 impl App {
+    // -----------------------------------------------------------------------
+    // Star pet: real art + settings from Shield Protocol 2.1
+    // -----------------------------------------------------------------------
+
+    fn ensure_star_textures(&mut self, ctx: &egui::Context) {
+        if self.star_tex.len() != STAR_COLORS.len() {
+            self.star_tex = vec![None; STAR_COLORS.len()];
+        }
+        for (i, (id, _, _, _)) in STAR_COLORS.iter().enumerate() {
+            if self.star_tex[i].is_none() {
+                let rgba = tint_star_rgba(id);
+                let img = egui::ColorImage::from_rgba_unmultiplied(
+                    [STAR_PET_DIM, STAR_PET_DIM],
+                    &rgba,
+                );
+                let tex = ctx.load_texture(
+                    format!("drx_star_{id}"),
+                    img,
+                    egui::TextureOptions::LINEAR,
+                );
+                self.star_tex[i] = Some(tex);
+            }
+        }
+    }
+
+    fn star_texture(&self, color_id: &str) -> Option<&egui::TextureHandle> {
+        let idx = STAR_COLORS
+            .iter()
+            .position(|c| c.0 == color_id)
+            .unwrap_or(0);
+        self.star_tex.get(idx).and_then(|t| t.as_ref())
+    }
+
+    fn pet_rand(&mut self) -> f32 {
+        self.pet_rng = self
+            .pet_rng
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.pet_rng >> 40) as u32 as f32) / ((1u32 << 24) as f32)
+    }
+
+    fn motion_factor(&self) -> f32 {
+        if !self.prefs.motion {
+            return 0.0;
+        }
+        match self.prefs.motion_style.as_str() {
+            "subtle" => 0.72,
+            "playful" => 1.32,
+            _ => 1.0,
+        }
+    }
+
+    fn play_ui_sound(&self) {
+        if self.prefs.sounds && self.prefs.sounds_ui && self.prefs.sounds_volume > 0 {
+            play_pack_sound(&self.prefs.sounds_pack, false);
+        }
+    }
+
+    fn play_pet_sound(&self) {
+        if self.prefs.sounds && self.prefs.sounds_pet && self.prefs.sounds_volume > 0 {
+            play_pack_sound(&self.prefs.sounds_pack, true);
+        }
+    }
+
+    /// Pick a Russian phrase from the update's PET_PHRASES table for the
+    /// current personality, replace {name}/{theme}/{block} and sign it with a
+    /// custom pet name (as formatPetSpeech does in the update).
+    fn star_phrase(&mut self, kind: &str, theme: Option<&str>) -> String {
+        let root: Value = serde_json::from_str(STAR_PHRASES_JSON).unwrap_or(Value::Null);
+        let catalog_key = match self.prefs.star_personality.as_str() {
+            "rude" => "rude",
+            "tsundere" => "tsundere",
+            _ => "playful",
+        };
+        let mut list = root
+            .get(catalog_key)
+            .and_then(|c| c.get(kind))
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        if list.is_empty() && catalog_key != "playful" {
+            list = root
+                .get(catalog_key)
+                .and_then(|c| c.get("default"))
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+        }
+        if list.is_empty() {
+            list = root
+                .get("playful")
+                .and_then(|c| c.get(kind).or_else(|| c.get("greeting")))
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+        }
+        if list.is_empty() {
+            return String::new();
+        }
+        let mut idx = (self.pet_rand() * list.len() as f32) as usize % list.len();
+        let mut pick = list[idx].as_str().unwrap_or("").to_string();
+        if list.len() > 1 && pick == self.pet_last_phrase {
+            idx = (idx + 1) % list.len();
+            pick = list[idx].as_str().unwrap_or("").to_string();
+        }
+        self.pet_last_phrase = pick.clone();
+        let custom = self.prefs.star_name.trim().to_string();
+        let name = if custom.is_empty() {
+            "Звёздочка".to_string()
+        } else {
+            custom.clone()
+        };
+        let had_name = pick.contains("{name}");
+        let mut out = pick
+            .replace("{name}", &name)
+            .replace("{theme}", theme.unwrap_or(""))
+            .replace("{block}", "");
+        if !custom.is_empty() && !had_name {
+            out = format!("{custom}: {out}");
+        }
+        out
+    }
+
+    fn pet_react(&mut self, kind: &str, force: bool, chance: f32, theme: Option<&str>) {
+        if !self.prefs.star {
+            return;
+        }
+        let now = Instant::now();
+        if !force && now.duration_since(self.pet_last_react) < Duration::from_millis(1300) {
+            return;
+        }
+        self.pet_last_react = now;
+        let emotion = match kind {
+            "greeting" => "happy",
+            "open" | "settings" | "drag" => "happy",
+            "close" | "idle" | "night" => "sleepy",
+            "theme" | "success" | "love" | "embrace" => "joy",
+            "error" | "eventError" | "poke" => "offended",
+            "wander" | "flip" | "throw" => "excited",
+            _ => "curious",
+        };
+        self.pet_emotion = if self.prefs.star_personality == "tsundere" && emotion != "sad" {
+            "anger".to_string()
+        } else {
+            emotion.to_string()
+        };
+        self.pet_emotion_until = Some(now + Duration::from_millis(1400));
+        self.pet_pop_at = Some(now);
+        self.play_pet_sound();
+        let chatt = match self.prefs.star_chattiness.as_str() {
+            "quiet" => 0.18,
+            "chatty" => 1.75,
+            _ => 1.0,
+        };
+        let say = self.prefs.star_comments
+            && (chance >= 1.0 || self.pet_rand() <= (chance * chatt).clamp(0.0, 1.0));
+        if say {
+            let text = self.star_phrase(kind, theme);
+            if !text.is_empty() {
+                self.pet_bubble = Some((text, now));
+            }
+        }
+    }
+
+    fn pet_say(&mut self, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.pet_bubble = Some((text, Instant::now()));
+        self.pet_pop_at = Some(Instant::now());
+    }
+
+    fn pet_emotion_aura_mult(&self) -> f32 {
+        if !self.prefs.star_mood_glow {
+            return 1.0;
+        }
+        match self.pet_emotion.as_str() {
+            "joy" | "love" | "excited" => 1.3,
+            "anger" | "offended" => 1.4,
+            "sleepy" | "sad" => 0.7,
+            "curious" => 1.1,
+            _ => 1.0,
+        }
+    }
+
+    /// Paint the glossy crystal star from the update with optional aura and
+    /// animated eyes. `size` is the full image box in points.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_star_pet(
+        &self,
+        p: &egui::Painter,
+        center: egui::Pos2,
+        size: f32,
+        phase: f32,
+        color_id: &str,
+        glow: bool,
+        eyes: bool,
+        eye_off: egui::Vec2,
+        blink: bool,
+        aura_mult: f32,
+        bob_amp: f32,
+    ) {
+        let tint = star_color_tint(color_id);
+        let sway = if phase == 0.0 {
+            0.0
+        } else {
+            phase.sin() * size * 0.022
+        };
+        let bob = if phase == 0.0 {
+            0.0
+        } else {
+            (phase * 1.45).cos() * size * 0.028 * bob_amp
+        };
+        let c = center + egui::vec2(sway, bob);
+        if glow {
+            let pulse = if phase == 0.0 {
+                0.5
+            } else {
+                0.5 + 0.5 * (phase * 0.8).sin()
+            };
+            let am = aura_mult.clamp(0.2, 1.8);
+            p.circle_filled(c, size * 0.62, alpha(tint, (10.0 * am * (0.6 + 0.4 * pulse)) as u8));
+            p.circle_filled(c, size * 0.52, alpha(tint, (18.0 * am * (0.7 + 0.3 * pulse)) as u8));
+            p.circle_filled(c, size * 0.42, alpha(tint, (26.0 * am) as u8));
+        }
+        if let Some(tex) = self.star_texture(color_id) {
+            let rect = egui::Rect::from_center_size(c, egui::vec2(size, size));
+            p.image(
+                tex.id(),
+                rect,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        if eyes {
+            // Eye geometry from the update's PET_EYE (120x120 viewBox):
+            // left cx=48.24, right cx=66.74, cy=63.3, rx=3.95, ry=9.55.
+            let k = size / 120.0;
+            let ox = c.x - size * 0.5;
+            let oy = c.y - size * 0.5;
+            for cx in [48.24_f32, 66.74_f32] {
+                let ec = egui::pos2(ox + cx * k, oy + 63.3 * k);
+                if blink {
+                    p.add(egui::Shape::ellipse_filled(
+                        ec,
+                        egui::vec2(3.8 * k, 0.75 * k),
+                        Color32::from_rgb(0x13, 0x24, 0x6e),
+                    ));
+                } else {
+                    p.add(egui::Shape::ellipse_filled(
+                        ec,
+                        egui::vec2(3.95 * k, 9.55 * k),
+                        Color32::from_rgb(0xee, 0xf4, 0xff),
+                    ));
+                    p.add(egui::Shape::ellipse_filled(
+                        ec + egui::vec2(0.0, 3.4 * k),
+                        egui::vec2(3.2 * k, 5.6 * k),
+                        Color32::from_rgba_unmultiplied(0xd8, 0xe4, 0xff, 150),
+                    ));
+                    let pc = ec + egui::vec2(eye_off.x * 1.55 * k, 0.25 * k + eye_off.y * 3.35 * k);
+                    p.add(egui::Shape::ellipse_filled(
+                        pc,
+                        egui::vec2(2.15 * k, 4.55 * k),
+                        Color32::from_rgb(0x13, 0x24, 0x6e),
+                    ));
+                    p.add(egui::Shape::ellipse_filled(
+                        pc + egui::vec2(-0.72 * k, -2.1 * k),
+                        egui::vec2(0.72 * k, 1.25 * k),
+                        Color32::from_rgba_unmultiplied(255, 255, 255, 242),
+                    ));
+                }
+            }
+        }
+        if glow && phase != 0.0 {
+            for (i, (fx, fy, r)) in [
+                (0.12_f32, 0.16_f32, 3.6_f32),
+                (0.88, 0.26, 3.0),
+                (0.84, 0.82, 3.4),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let tw = (phase * 1.3 + i as f32 * 2.1).sin().abs();
+                let a = (20.0 + 150.0 * tw) as u8;
+                let pos = c + egui::vec2((fx - 0.5) * size, (fy - 0.5) * size);
+                paint_sparkle(p, pos, *r * (0.65 + 0.35 * tw), alpha(mix(tint, Color32::WHITE, 0.5), a));
+            }
+        }
+    }
+
+    fn pet_blink_active(&self, now: Instant) -> bool {
+        self.pet_blink_until.map(|t| now < t).unwrap_or(false)
+    }
+
+    fn pet_eye_offset(&self, pointer: Option<egui::Pos2>, center: egui::Pos2, size: f32) -> egui::Vec2 {
+        if !self.prefs.star_eyes {
+            return egui::Vec2::ZERO;
+        }
+        let Some(ptr) = pointer else {
+            return egui::Vec2::ZERO;
+        };
+        let d = ptr - center;
+        let max_r = size * 0.9;
+        let len = d.length();
+        if len < 1.0 {
+            return egui::Vec2::ZERO;
+        }
+        let n = (d / len) * (len / max_r).min(1.0);
+        egui::vec2(n.x.clamp(-1.0, 1.0), n.y.clamp(-1.0, 1.0))
+    }
+
+    fn render_star_pet(&mut self, ctx: &egui::Context) {
+        if !self.prefs.star {
+            return;
+        }
+        // Hide the floating pet while modal dialogs are open (the dimmed
+        // backdrop covers the app, like an overlay in the update).
+        if self.warp_open
+            || self.appearance_open
+            || self.star_pop
+            || self.model_menu_open
+            || self.star_chat_open
+        {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let now = Instant::now();
+        let size = star_size_px(&self.prefs.star_size);
+        let default_pos = egui::pos2(
+            screen.right() - size - 28.0,
+            screen.bottom() - size - 86.0,
+        );
+        let mut pos = self.pet_pos.unwrap_or(default_pos);
+        let min_x = screen.left() + 8.0;
+        let max_x = (screen.right() - size - 8.0).max(min_x);
+        let min_y = screen.top() + 8.0;
+        let max_y = (screen.bottom() - size - 8.0).max(min_y);
+        pos.x = pos.x.clamp(min_x, max_x);
+        pos.y = pos.y.clamp(min_y, max_y);
+
+        // ---- Wander scheduling and glide
+        if self.pet_next_wander.is_none() {
+            let delay = self.pet_wander_delay();
+            self.pet_next_wander = Some(now + delay);
+        }
+        if let Some((from, to, start)) = self.pet_wander {
+            let dur = 1.55_f32;
+            let u = (now.duration_since(start).as_secs_f32() / dur).clamp(0.0, 1.0);
+            let s = u * u * (3.0 - 2.0 * u);
+            pos = egui::pos2(from.x + (to.x - from.x) * s, from.y + (to.y - from.y) * s);
+            if u >= 1.0 {
+                self.pet_wander = None;
+                self.pet_pos = Some(to);
+                let d = self.pet_wander_delay();
+                self.pet_next_wander = Some(now + d);
+            } else {
+                self.pet_pos = Some(pos);
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        } else if !self.pet_dragging
+            && self.prefs.star_wander != "off"
+            && self.pet_next_wander.map(|t| now >= t).unwrap_or(false)
+        {
+            let targets = [
+                egui::pos2(min_x + self.pet_rand() * 4.0, min_y + 4.0 + self.pet_rand() * 24.0),
+                egui::pos2(max_x - self.pet_rand() * 4.0, min_y + 4.0 + self.pet_rand() * 24.0),
+                egui::pos2(max_x, max_y),
+                egui::pos2(min_x, max_y),
+            ];
+            let idx = ((self.pet_rand() * targets.len() as f32) as usize) % targets.len();
+            let to = targets[idx];
+            let far = (to - pos).length() > 60.0;
+            if far {
+                self.pet_wander = Some((pos, to, now));
+                self.pet_next_wander = None;
+                self.pet_react("wander", false, 0.5, None);
+            } else {
+                let d = self.pet_wander_delay();
+                self.pet_next_wander = Some(now + d);
+            }
+        }
+        self.pet_pos = Some(pos);
+
+        // ---- Blink / idle timers
+        if now >= self.pet_next_blink {
+            self.pet_blink_until = Some(now + Duration::from_millis(140));
+            let d = 2600.0 + self.pet_rand() * 4200.0;
+            self.pet_next_blink = now + Duration::from_millis(d as u64);
+        }
+        if now >= self.pet_next_idle {
+            let d = 26000.0 + self.pet_rand() * 22000.0;
+            self.pet_next_idle = now + Duration::from_millis(d as u64);
+            if !self.pet_dragging && self.pet_wander.is_none() && self.prefs.star_chattiness != "quiet" {
+                self.pet_react("idle", true, 0.85, None);
+            }
+        }
+        if let Some((_, at)) = &self.pet_bubble {
+            if at.elapsed() > Duration::from_millis(4300) {
+                self.pet_bubble = None;
+            }
+        }
+
+        let anim_phase = if self.prefs.motion {
+            ctx.input(|i| i.time) as f32 * 1.5 * self.motion_factor()
+                * match self.prefs.star_personality.as_str() {
+                    "chill" => 0.65,
+                    "dramatic" => 1.35,
+                    _ => 1.0,
+                }
+        } else {
+            0.0
+        };
+        let emotion = self.pet_emotion.clone();
+        if let Some(t) = self.pet_emotion_until {
+            if now >= t {
+                self.pet_emotion = "happy".to_string();
+                self.pet_emotion_until = None;
+            }
+        }
+        let aura_mult = self.pet_emotion_aura_mult();
+        let bob_amp = match self.prefs.star_personality.as_str() {
+            "dramatic" => 1.4,
+            "chill" => 0.6,
+            _ => 1.0,
+        } * if emotion == "excited" || emotion == "joy" { 1.35 } else { 1.0 };
+        let blink = self.pet_blink_active(now);
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+
+        // Pop / flip animation offsets
+        let pop_scale = self
+            .pet_pop_at
+            .map(|t| {
+                let e = t.elapsed().as_secs_f32();
+                if e < 0.28 {
+                    1.0 + 0.10 * (e / 0.28 * std::f32::consts::PI).sin()
+                } else {
+                    1.0
+                }
+            })
+            .unwrap_or(1.0);
+        let flip = self.pet_flip_at.and_then(|t| {
+            let e = t.elapsed().as_secs_f32();
+            if e < 0.55 {
+                Some(e / 0.55)
+            } else {
+                None
+            }
+        });
+        if self.pet_flip_at.is_some() && flip.is_none() {
+            self.pet_flip_at = None;
+        }
+        let flip_jump = flip
+            .map(|u| -(u * std::f32::consts::PI).sin() * size * 0.28)
+            .unwrap_or(0.0);
+        let drawn_size = size * pop_scale;
+        let center = egui::pos2(pos.x + size * 0.5, pos.y + size * 0.5 + flip_jump);
+        let eye_off = self.pet_eye_offset(pointer, center, drawn_size);
+
+        let prefs = self.prefs.clone();
+        let tex_color = prefs.star_color.clone();
+        let area_resp = egui::Area::new(egui::Id::new("drx_star_pet"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(size, size), Sense::click_and_drag());
+                let resp = resp.on_hover_cursor(egui::CursorIcon::Grab);
+                let p = ui.painter().clone();
+                self.paint_star_pet(
+                    &p,
+                    center,
+                    drawn_size,
+                    anim_phase,
+                    &tex_color,
+                    true,
+                    true,
+                    eye_off,
+                    blink,
+                    aura_mult,
+                    bob_amp,
+                );
+                resp
+            });
+        let resp = area_resp.inner;
+
+        // ---- Drag handling
+        if resp.drag_started() {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                self.pet_pointer_off = p - pos;
+            }
+            self.pet_dragging = true;
+            self.pet_drag_moved = false;
+            self.pet_wander = None;
+        }
+        if resp.dragged() {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                let np = p - self.pet_pointer_off;
+                let clamped = egui::pos2(np.x.clamp(min_x, max_x), np.y.clamp(min_y, max_y));
+                if (clamped - pos).length() > 1.0 {
+                    self.pet_drag_moved = true;
+                }
+                self.pet_pos = Some(clamped);
+            }
+            ctx.request_repaint();
+        }
+        if resp.drag_stopped() {
+            let moved = self.pet_drag_moved;
+            self.pet_dragging = false;
+            self.pet_drag_moved = false;
+            if let Some(np) = self.pet_pos {
+                self.prefs.star_x = Some(np.x);
+                self.prefs.star_y = Some(np.y);
+                save_prefs(&self.prefs);
+            }
+            if moved {
+                self.pet_react("drag", true, 0.9, None);
+            }
+        }
+
+        // ---- Click / double-click
+        if resp.clicked() {
+            let now2 = Instant::now();
+            let dbl = self
+                .pet_last_click
+                .map(|t| now2.duration_since(t) < Duration::from_millis(360))
+                .unwrap_or(false);
+            self.pet_last_click = Some(now2);
+            if dbl {
+                self.pet_flip_at = Some(now2);
+                self.pet_react("flip", true, 1.0, None);
+                ctx.request_repaint_after(Duration::from_millis(16));
+            } else {
+                let love = self.pet_rand() < 0.14;
+                self.pet_react(if love { "love" } else { "poke" }, true, 1.0, None);
+            }
+        }
+        if resp.hovered() {
+            let tip = if self.prefs.star_name.trim().is_empty() {
+                "Звёздочка-питомец · перетащите, кликните или дважды кликните".to_string()
+            } else {
+                format!(
+                    "Звёздочка-питомец по имени {} · перетащите или кликните",
+                    self.prefs.star_name.trim()
+                )
+            };
+            resp.on_hover_text(tip);
+        }
+
+        // ---- Speech bubble
+        if let Some((text, at)) = self.pet_bubble.clone() {
+            let age = now.duration_since(at).as_secs_f32();
+            if age < 4.3 {
+                let fade = if age < 0.18 {
+                    age / 0.18
+                } else if age > 3.9 {
+                    ((4.3 - age) / 0.4).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                let max_w = 228.0_f32;
+                let galley = ctx.fonts_mut(|f| {
+                    f.layout(
+                        text.clone(),
+                        FontId::proportional(12.5),
+                        text_strong(),
+                        max_w - 24.0,
+                    )
+                });
+                let bw = (galley.size().x + 24.0).clamp(70.0, max_w);
+                let bh = galley.size().y + 18.0;
+                let mut bx = pos.x + size * 0.5 - bw * 0.5;
+                bx = bx.clamp(screen.left() + 6.0, (screen.right() - bw - 6.0).max(screen.left() + 6.0));
+                let mut by = pos.y - bh - 6.0;
+                if by < screen.top() + 6.0 {
+                    by = (pos.y + size + 6.0).min(screen.bottom() - bh - 6.0);
+                }
+                egui::Area::new(egui::Id::new("drx_star_pet_bubble"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(bx, by))
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        let a = (fade * 255.0) as u8;
+                        egui::Frame::NONE
+                            .fill(alpha(mix(bg(), card(), 0.30), a))
+                            .stroke(Stroke::new(1.0, alpha(mix(border(), accent(), 0.35), a)))
+                            .corner_radius(13)
+                            .inner_margin(egui::Margin::symmetric(12, 9))
+                            .show(ui, |ui| {
+                                ui.set_max_width(max_w - 24.0);
+                                ui.add(egui::Label::new(
+                                    RichText::new(text).size(12.5).color(alpha(text_strong(), a)),
+                                ));
+                            });
+                    });
+            }
+        }
+    }
+
+    fn pet_wander_delay(&mut self) -> Duration {
+        if self.prefs.star_wander == "off" {
+            return Duration::from_secs(3600);
+        }
+        let (lo, hi) = match self.prefs.star_personality.as_str() {
+            "chill" => (19.0, 36.0),
+            "dramatic" => (13.0, 26.0),
+            "rude" => (9.0, 19.0),
+            _ => (10.0, 21.0),
+        };
+        let f = match self.prefs.star_wander.as_str() {
+            "rare" => 2.4,
+            "often" => 0.5,
+            _ => 1.0,
+        };
+        let r = self.pet_rand();
+        Duration::from_secs_f32((lo + r * (hi - lo)) * f)
+    }
+
     fn start_update_download(&mut self) {
         if self.update_downloading.is_some() {
             return;
@@ -9731,14 +10840,16 @@ impl App {
         if let Some(i) = pick {
             let t = &themes()[i];
             if t.id != active_theme_id() {
+                let label = t.label.to_string();
                 set_theme(t.id);
                 self.prefs.theme = t.id.to_string();
                 save_prefs(&self.prefs);
                 self.theme_changed = true;
-                if self.prefs.sounds {
-                    play_notify_sound(false);
-                }
+                self.play_ui_sound();
                 self.show_toast(format!("Тема: {}", active_theme_label()));
+                if self.prefs.star && self.prefs.star_events {
+                    self.pet_react("theme", true, 0.9, Some(&label));
+                }
             }
         }
         if close || close_btn || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -9901,6 +11012,630 @@ impl App {
         }
     }
 
+    /// "Звёздочка, звуки и анимация" — full settings dialog with the star art
+    /// and all options extracted from Shield Protocol 2.1.
+    fn render_star_settings(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let w = 780.0_f32;
+        let h = 610.0_f32;
+        let mut close = false;
+        egui::Area::new(egui::Id::new("drx_star_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha(132));
+                if resp.clicked() {
+                    close = true;
+                }
+            });
+
+        let mut np = self.prefs.clone();
+        let mut tab = self.star_tab;
+        let mut reset = false;
+        let mut pick_color: Option<usize> = None;
+        let mut test_sound = false;
+        let mut hut_return = false;
+        let mut say_text: Option<String> = None;
+        let phase = if self.prefs.motion {
+            ctx.input(|i| i.time) as f32 * 1.5 * self.motion_factor()
+        } else {
+            0.0
+        };
+        let preview_tex = self.star_texture(&self.prefs.star_color).cloned();
+        let preview_tint = star_color_tint(&self.prefs.star_color);
+
+        egui::Area::new(egui::Id::new("drx_star_settings"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                egui::Frame::NONE
+                    .fill(bg())
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(16)
+                    .shadow(popover_shadow())
+                    .inner_margin(egui::Margin::same(0))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+
+                        // ---------- Header
+                        let (hr, _) = ui.allocate_exact_size(egui::vec2(w, 104.0), Sense::hover());
+                        let p = ui.painter().clone();
+                        let o = hr.min;
+                        p.text(
+                            egui::pos2(o.x + 26.0, o.y + 20.0),
+                            Align2::LEFT_TOP,
+                            "ЗВЁЗДОЧКА · ЗВУКИ И АНИМАЦИЯ",
+                            font_semibold(9.8),
+                            accent(),
+                        );
+                        p.text(
+                            egui::pos2(o.x + 26.0, o.y + 34.0),
+                            Align2::LEFT_TOP,
+                            "Звёздочка, звуки и анимация",
+                            font_semibold(21.0),
+                            text_strong(),
+                        );
+                        p.text(
+                            egui::pos2(o.x + 26.0, o.y + 70.0),
+                            Align2::LEFT_TOP,
+                            "Звёздочка-компаньон DR1XXCode · настройки из обновления Shield Protocol 2.1",
+                            FontId::proportional(11.5),
+                            text_muted(),
+                        );
+                        // Live crystal preview with aura.
+                        let pc = egui::pos2(o.x + w - 98.0, o.y + 52.0);
+                        let bob = if phase == 0.0 {
+                            0.0
+                        } else {
+                            (phase * 1.4).cos() * 2.5
+                        };
+                        let pc = pc + egui::vec2(0.0, bob);
+                        p.circle_filled(pc, 46.0, alpha(preview_tint, 12));
+                        p.circle_filled(pc, 38.0, alpha(preview_tint, 20));
+                        if let Some(tex) = &preview_tex {
+                            let pr = egui::Rect::from_center_size(pc, egui::vec2(78.0, 78.0));
+                            p.image(
+                                tex.id(),
+                                pr,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                Color32::WHITE,
+                            );
+                        }
+                        let xr = egui::Rect::from_min_size(
+                            egui::pos2(o.x + w - 26.0 - 30.0, o.y + 16.0),
+                            egui::vec2(30.0, 30.0),
+                        );
+                        let xresp = ui.interact(xr, ui.id().with("star_settings_close"), Sense::click());
+                        if xresp.hovered() {
+                            p.rect_filled(xr, 8.0, hover_overlay());
+                        }
+                        paint_icon(
+                            &p,
+                            xr.center(),
+                            Icon::Close,
+                            if xresp.hovered() { text_strong() } else { text_muted() },
+                        );
+                        if xresp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            close = true;
+                        }
+
+                        // ---------- Tabs
+                        let (tr, _) = ui.allocate_exact_size(egui::vec2(w, 42.0), Sense::hover());
+                        let tp = ui.painter().clone();
+                        let tabs: [(&str, f32); 3] =
+                            [("Звёздочка", 108.0), ("Звуки", 74.0), ("Анимация", 98.0)];
+                        let mut tx = tr.left() + 26.0;
+                        for (i, (label, tw)) in tabs.iter().enumerate() {
+                            let r = egui::Rect::from_min_size(
+                                egui::pos2(tx, tr.top() + 4.0),
+                                egui::vec2(*tw, 34.0),
+                            );
+                            let resp = ui
+                                .interact(r, ui.id().with(("star_tab", i)), Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let active = tab as usize == i;
+                            tp.text(
+                                egui::pos2(r.center().x, r.center().y - 1.0),
+                                Align2::CENTER_CENTER,
+                                *label,
+                                font_semibold(12.5),
+                                if active {
+                                    text_strong()
+                                } else if resp.hovered() {
+                                    text_muted()
+                                } else {
+                                    meta_gray()
+                                },
+                            );
+                            if active {
+                                tp.rect_filled(
+                                    egui::Rect::from_min_size(
+                                        egui::pos2(r.left() + 10.0, r.bottom() - 2.0),
+                                        egui::vec2(r.width() - 20.0, 2.0),
+                                    ),
+                                    1.0,
+                                    accent(),
+                                );
+                            }
+                            if resp.clicked() {
+                                tab = i as u8;
+                            }
+                            tx += tw + 6.0;
+                        }
+                        tp.line_segment(
+                            [
+                                egui::pos2(tr.left() + 26.0, tr.bottom() - 0.5),
+                                egui::pos2(tr.right() - 26.0, tr.bottom() - 0.5),
+                            ],
+                            Stroke::new(1.0, border()),
+                        );
+
+                        // ---------- Body (scrollable)
+                        let body_h = 400.0_f32;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(w, body_h),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(w);
+                                ui.set_height(body_h);
+                                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt(("star_settings_scroll", tab))
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                                            ui.add_space(26.0);
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                                                ui.set_width(728.0);
+                                                ui.add_space(6.0);
+                                                let rw = 728.0_f32;
+                                                match tab {
+                                                    1 => {
+                                                        // ---------------- Sounds
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Звуки",
+                                                            "Короткие синтезированные звуки для действий интерфейса и звёздочки.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "snd_master", np.sounds) {
+                                                            np.sounds = !np.sounds;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Звуки интерфейса",
+                                                            "Смена темы, переключение протокола и лимитов, панели, тумблеры и обновления.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "snd_ui", np.sounds_ui) {
+                                                            np.sounds_ui = !np.sounds_ui;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Звуки эмоций питомца",
+                                                            "У звезды своя маленькая мелодия для каждой эмоции. Она никогда не озвучивает текст.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "snd_pet", np.sounds_pet) {
+                                                            np.sounds_pet = !np.sounds_pet;
+                                                            test_sound = np.sounds_pet;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Громкость",
+                                                            "Общая громкость звуков интерфейса и питомца.",
+                                                            226.0,
+                                                        );
+                                                        let track_rect = egui::Rect::from_min_size(
+                                                            egui::pos2(ctrl.left() + 2.0, ctrl.center().y - 2.5),
+                                                            egui::vec2(172.0, 5.0),
+                                                        );
+                                                        let sresp = ui
+                                                            .interact(
+                                                                egui::Rect::from_min_size(ctrl.min, egui::vec2(178.0, 28.0)),
+                                                                ui.id().with("snd_volume"),
+                                                                Sense::click_and_drag(),
+                                                            )
+                                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                                        if sresp.clicked() || sresp.dragged() {
+                                                            if let Some(pp) = ui.input(|i| i.pointer.interact_pos()) {
+                                                                let f = ((pp.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
+                                                                np.sounds_volume = (f * 100.0).round() as u8;
+                                                            }
+                                                        }
+                                                        p.rect_filled(track_rect, 2.5, track());
+                                                        let fw = track_rect.width() * (np.sounds_volume as f32 / 100.0);
+                                                        if fw > 0.5 {
+                                                            p.rect_filled(
+                                                                egui::Rect::from_min_size(track_rect.min, egui::vec2(fw, track_rect.height())),
+                                                                2.5,
+                                                                accent(),
+                                                            );
+                                                        }
+                                                        let kx = track_rect.left() + fw;
+                                                        p.circle_filled(egui::pos2(kx, track_rect.center().y), 7.0, accent());
+                                                        p.text(
+                                                            egui::pos2(ctrl.right(), ctrl.center().y),
+                                                            Align2::RIGHT_CENTER,
+                                                            format!("{}%", np.sounds_volume),
+                                                            FontId::proportional(11.5),
+                                                            text_muted(),
+                                                        );
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Набор звуков",
+                                                            "«Кристалл» — яркий и стеклянный, «Мягкий» — тёплый, «Аркада» — немного ретро.",
+                                                            214.0,
+                                                        );
+                                                        if star_draw_select(
+                                                            ui, &p, ctrl, "snd_pack",
+                                                            opt_label(STAR_SOUND_PACKS, &np.sounds_pack),
+                                                        ) {
+                                                            np.sounds_pack = cycle_opt(STAR_SOUND_PACKS, &np.sounds_pack);
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Проверка",
+                                                            "Проиграть короткий пример с текущим набором звуков и громкостью.",
+                                                            178.0,
+                                                        );
+                                                        let brect = egui::Rect::from_min_size(
+                                                            egui::pos2(ctrl.right() - 170.0, ctrl.center().y - 14.0),
+                                                            egui::vec2(170.0, 28.0),
+                                                        );
+                                                        if star_draw_button(ui, brect, "snd_test", "Проиграть звук", false) {
+                                                            test_sound = true;
+                                                        }
+                                                        let _ = &p;
+                                                    }
+                                                    2 => {
+                                                        // ---------------- Motion
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Плавные анимации",
+                                                            "Мягкие переходы для панелей, карточек, диалогов, кнопок, вкладок и звёздочки.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "mo_enabled", np.motion) {
+                                                            np.motion = !np.motion;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Характер анимации",
+                                                            "«Деликатный» — быстрый и тихий, «Сбалансированный» — по умолчанию, «Игривый» — с лёгким подпрыгиванием.",
+                                                            214.0,
+                                                        );
+                                                        if star_draw_select(
+                                                            ui, &p, ctrl, "mo_style",
+                                                            opt_label(STAR_MOTION_STYLES, &np.motion_style),
+                                                        ) {
+                                                            np.motion_style = cycle_opt(STAR_MOTION_STYLES, &np.motion_style);
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Учитывать уменьшение движения",
+                                                            "Следовать системной настройке уменьшения движения Windows / macOS / Linux и не перегружать звёздочку анимацией.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "mo_respect", np.motion_respect) {
+                                                            np.motion_respect = !np.motion_respect;
+                                                        }
+                                                    }
+                                                    _ => {
+                                                        // ---------------- Star pet
+                                                        let (_, ctrl, _p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Имя питомца",
+                                                            "Имя появляется в репликах звёздочки, подсказке и описании для экранного диктора. Оставь пустым для имени по умолчанию.",
+                                                            206.0,
+                                                        );
+                                                        let te = ui.put(
+                                                            ctrl,
+                                                            egui::TextEdit::singleline(&mut np.star_name)
+                                                                .hint_text("Звёздочка")
+                                                                .desired_width(206.0)
+                                                                .font(FontId::proportional(12.5)),
+                                                        );
+                                                        if te.changed() {
+                                                            let clean: String = np
+                                                                .star_name
+                                                                .chars()
+                                                                .filter(|c| !c.is_control() && *c != '<' && *c != '>')
+                                                                .collect();
+                                                            np.star_name = clean
+                                                                .split_whitespace()
+                                                                .collect::<Vec<_>>()
+                                                                .join(" ")
+                                                                .chars()
+                                                                .take(20)
+                                                                .collect();
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Показывать звёздочку",
+                                                            "Глянцевая голографическая звезда, парящая поверх DR1XXCode. Её можно перетаскивать, кликать и дважды кликать (сальто).",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "pet_enabled", np.star) {
+                                                            np.star = !np.star;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Размер",
+                                                            "Насколько большой звёздочка выглядит на экране.",
+                                                            214.0,
+                                                        );
+                                                        if star_draw_select(
+                                                            ui, &p, ctrl, "pet_size",
+                                                            opt_label(STAR_SIZES, &np.star_size),
+                                                        ) {
+                                                            np.star_size = cycle_opt(STAR_SIZES, &np.star_size);
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Цвет",
+                                                            "Базовый цвет кристалла и ауры. Звёздочка всегда сохраняет этот цвет, даже во время реакций.",
+                                                            296.0,
+                                                        );
+                                                        for (ci, (cid, label, _theme, glow)) in STAR_COLORS.iter().enumerate() {
+                                                            let cc = egui::pos2(
+                                                                ctrl.left() + 16.0 + ci as f32 * 36.0,
+                                                                ctrl.center().y,
+                                                            );
+                                                            let cr = egui::Rect::from_center_size(cc, egui::vec2(28.0, 28.0));
+                                                            let cresp = ui
+                                                                .interact(cr, ui.id().with(("pet_color", ci)), Sense::click())
+                                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                                .on_hover_text(*label);
+                                                            let col = Color32::from_rgb(
+                                                                (*glow >> 16) as u8,
+                                                                (*glow >> 8) as u8,
+                                                                *glow as u8,
+                                                            );
+                                                            p.circle_filled(cc, 10.0, col);
+                                                            if *cid == np.star_color {
+                                                                p.circle_stroke(cc, 13.0, Stroke::new(1.8, col));
+                                                            } else if cresp.hovered() {
+                                                                p.circle_stroke(cc, 13.0, Stroke::new(1.2, border_strong()));
+                                                            }
+                                                            if cresp.clicked() {
+                                                                pick_color = Some(ci);
+                                                            }
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Характер",
+                                                            "«Игривый» — болтливый, «Спокойный» — реагирует реже, «Драматичный» — ярче выражает эмоции, «Грубиян» и «Цундере» — свои наборы реплик.",
+                                                            214.0,
+                                                        );
+                                                        if star_draw_select(
+                                                            ui, &p, ctrl, "pet_personality",
+                                                            opt_label(STAR_PERSONALITIES, &np.star_personality),
+                                                        ) {
+                                                            np.star_personality = cycle_opt(STAR_PERSONALITIES, &np.star_personality);
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Насколько много говорит",
+                                                            "«Молчаливая» почти не говорит, «Обычная» комментирует заметные действия, «Болтливая» — почти всё.",
+                                                            214.0,
+                                                        );
+                                                        if star_draw_select(
+                                                            ui, &p, ctrl, "pet_chattiness",
+                                                            opt_label(STAR_CHATTINESS, &np.star_chattiness),
+                                                        ) {
+                                                            np.star_chattiness = cycle_opt(STAR_CHATTINESS, &np.star_chattiness);
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Как часто гуляет",
+                                                            "Как часто звёздочка сама перелетает в другой угол. «Выкл» оставляет её на месте.",
+                                                            214.0,
+                                                        );
+                                                        if star_draw_select(
+                                                            ui, &p, ctrl, "pet_wander",
+                                                            opt_label(STAR_WANDER_RATES, &np.star_wander),
+                                                        ) {
+                                                            np.star_wander = cycle_opt(STAR_WANDER_RATES, &np.star_wander);
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Комментировать происходящее",
+                                                            "Звёздочка показывает короткие реплики в облачках. Она не использует голос и озвучку.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "pet_comments", np.star_comments) {
+                                                            np.star_comments = !np.star_comments;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Реагировать на события",
+                                                            "Смена темы, панели, переключения и другие события. Выключи, чтобы звёздочка оставалась спокойной.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "pet_events", np.star_events) {
+                                                            np.star_events = !np.star_events;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Глаза следят за мышью",
+                                                            "Звёздочка провожает курсор по всему DR1XXCode.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "pet_eyes", np.star_eyes) {
+                                                            np.star_eyes = !np.star_eyes;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Свечение настроения",
+                                                            "Настроения меняют яркость и пульсацию ауры в цвете самой звезды. Цвет звезды никогда не меняется.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "pet_mood", np.star_mood_glow) {
+                                                            np.star_mood_glow = !np.star_mood_glow;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Сезонные эффекты",
+                                                            "Зимние снежинки, сердечки к 14 февраля, тыква на Хэллоуин.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "pet_seasonal", np.star_seasonal) {
+                                                            np.star_seasonal = !np.star_seasonal;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Снег копится",
+                                                            "Зимой снег постепенно копится на полу, нижней панели и на самой звёздочке. Кликни по звёздочке, чтобы попросить её убрать снег.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "pet_snowpile", np.star_snow_pile) {
+                                                            np.star_snow_pile = !np.star_snow_pile;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Сама надевает новогоднюю шапку",
+                                                            "В новогоднее время (25 декабря – 3 января) с неба падает шапка Санты, и звёздочка бежит её надевать.",
+                                                            74.0,
+                                                        );
+                                                        if star_draw_switch(ui, &p, ctrl, "pet_hat", np.star_hat_auto) {
+                                                            np.star_hat_auto = !np.star_hat_auto;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(
+                                                            ui, rw,
+                                                            "Шалаш из блоков",
+                                                            "Перетащи блоки-пилюли с нижней панели к звёздочке — и у неё появится шалаш. Кнопка возвращает все блоки на место.",
+                                                            166.0,
+                                                        );
+                                                        let brect = egui::Rect::from_min_size(
+                                                            egui::pos2(ctrl.right() - 158.0, ctrl.center().y - 14.0),
+                                                            egui::vec2(158.0, 28.0),
+                                                        );
+                                                        if star_draw_button(ui, brect, "pet_hut", "Вернуть все блоки", false) {
+                                                            hut_return = true;
+                                                        }
+                                                        let _ = &p;
+                                                    }
+                                                }
+                                                ui.add_space(16.0);
+                                            });
+                                        });
+                                    });
+                            },
+                        );
+
+                        // ---------- Footer
+                        let (fr, _) = ui.allocate_exact_size(egui::vec2(w, 64.0), Sense::hover());
+                        let fp = ui.painter().clone();
+                        fp.line_segment(
+                            [
+                                egui::pos2(fr.left() + 1.0, fr.top() + 0.5),
+                                egui::pos2(fr.right() - 1.0, fr.top() + 0.5),
+                            ],
+                            Stroke::new(1.0, border()),
+                        );
+                        let reset_rect = egui::Rect::from_min_size(
+                            egui::pos2(fr.left() + 26.0, fr.center().y - 17.0),
+                            egui::vec2(154.0, 34.0),
+                        );
+                        if star_draw_button(ui, reset_rect, "star_reset_all", "Сбросить настройки", false) {
+                            reset = true;
+                        }
+                        fp.text(
+                            egui::pos2(fr.left() + 196.0, fr.center().y),
+                            Align2::LEFT_CENTER,
+                            "автосохранение · appearance.json",
+                            FontId::proportional(10.0),
+                            text_faint(),
+                        );
+                        let done_rect = egui::Rect::from_min_size(
+                            egui::pos2(fr.right() - 26.0 - 104.0, fr.center().y - 17.0),
+                            egui::vec2(104.0, 34.0),
+                        );
+                        if star_draw_button(ui, done_rect, "star_done", "Готово", true) {
+                            close = true;
+                        }
+                    });
+            });
+
+        self.star_tab = tab;
+        if reset {
+            let keep_vol = self.prefs.sounds_volume;
+            let keep_theme = self.prefs.theme.clone();
+            let keep_x = self.prefs.star_x;
+            let keep_y = self.prefs.star_y;
+            let mut d = AppPrefs::default();
+            d.sounds_volume = keep_vol;
+            d.theme = keep_theme;
+            d.star_x = keep_x;
+            d.star_y = keep_y;
+            self.prefs = d;
+            save_prefs(&self.prefs);
+            self.pet_say("С чистого листа! Настройки сброшены.".to_string());
+            self.play_pet_sound();
+            self.show_toast("Настройки звёздочки сброшены".to_string());
+        } else {
+            if let Some(ci) = pick_color {
+                if let Some((cid, label, theme, _)) = STAR_COLORS.get(ci) {
+                    if *cid != self.prefs.star_color {
+                        np.star_color = cid.to_string();
+                        let theme_label = themes()
+                            .iter()
+                            .find(|th| th.id == *theme)
+                            .map(|th| th.label)
+                            .unwrap_or(theme);
+                        let toast = if theme.is_empty() {
+                            format!("Цвет звёздочки: {label}")
+                        } else {
+                            format!("Цвет звёздочки: {label} · подходящая тема — {theme_label}")
+                        };
+                        self.show_toast(toast);
+                    }
+                }
+            }
+            if test_sound {
+                if self.prefs.sounds && self.prefs.sounds_ui && self.prefs.sounds_volume > 0 {
+                    play_notify_sound(false);
+                }
+                say_text = Some("Настраиваешь атмосферу? Мне нравится.".to_string());
+            }
+            if hut_return {
+                self.show_toast("Все блоки уже на месте".to_string());
+            }
+            if np != self.prefs {
+                let color_changed = np.star_color != self.prefs.star_color;
+                self.prefs = np;
+                save_prefs(&self.prefs);
+                if !color_changed {
+                    self.play_ui_sound();
+                }
+            }
+            if let Some(text) = say_text {
+                if self.prefs.star && self.prefs.star_comments {
+                    self.pet_say(text);
+                }
+            }
+        }
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.star_pop = false;
+            if self.prefs.star && self.prefs.star_events {
+                self.pet_react("close", true, 0.7, None);
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     fn render_star_popover(&mut self, ctx: &egui::Context) {
         if popover_backdrop(ctx, "drx_star_backdrop") {
             self.star_pop = false;
@@ -10175,9 +11910,10 @@ impl App {
         let mut send_text: Option<String> = None;
         let mut close = false;
         let t = ctx.input(|i| i.time) as f32;
-        let phase = if self.prefs.motion { t * 1.6 } else { 0.0 };
+        let phase = if self.prefs.motion { t * 1.6 * self.motion_factor() } else { 0.0 };
         let motion = self.prefs.motion;
-        let star_tint = star_color_tint(&self.prefs.star_color);
+        let star_color_id = self.prefs.star_color.clone();
+        let star_handle = self.star_texture(&star_color_id).cloned();
         egui::Area::new(egui::Id::new("drx_star_chat"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, [-16.0, -60.0])
@@ -10195,15 +11931,20 @@ impl App {
                         // ---- Header
                         let (hr, _) = ui.allocate_exact_size(egui::vec2(348.0, 56.0), Sense::hover());
                         let p = ui.painter().clone();
-                        paint_star_mascot(
-                            &p,
-                            egui::pos2(hr.left() + 30.0, hr.center().y),
-                            13.0,
-                            phase,
-                            star_tint,
-                            true,
-                            false,
-                        );
+                        let hr_c = egui::pos2(hr.left() + 30.0, hr.center().y);
+                        if let Some(tex) = &star_handle {
+                            let bob = if phase == 0.0 { 0.0 } else { (phase * 1.4).cos() * 1.2 };
+                            let pr = egui::Rect::from_center_size(
+                                hr_c + egui::vec2(0.0, bob),
+                                egui::vec2(36.0, 36.0),
+                            );
+                            p.image(
+                                tex.id(),
+                                pr,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
                         p.text(
                             egui::pos2(hr.left() + 52.0, hr.top() + 12.0),
                             Align2::LEFT_TOP,
@@ -10284,18 +12025,24 @@ impl App {
                                             } else {
                                                 ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
                                                     let (br, _) = ui.allocate_exact_size(
-                                                        egui::vec2(20.0, 18.0),
+                                                        egui::vec2(22.0, 20.0),
                                                         Sense::hover(),
                                                     );
-                                                    paint_star_mascot(
-                                                        ui.painter(),
-                                                        br.center(),
-                                                        6.5,
-                                                        0.0,
-                                                        star_tint,
-                                                        false,
-                                                        false,
-                                                    );
+                                                    if let Some(tex) = &star_handle {
+                                                        let pr = egui::Rect::from_center_size(
+                                                            br.center(),
+                                                            egui::vec2(19.0, 19.0),
+                                                        );
+                                                        ui.painter().image(
+                                                            tex.id(),
+                                                            pr,
+                                                            egui::Rect::from_min_max(
+                                                                egui::pos2(0.0, 0.0),
+                                                                egui::pos2(1.0, 1.0),
+                                                            ),
+                                                            Color32::WHITE,
+                                                        );
+                                                    }
                                                     egui::Frame::NONE
                                                         .fill(card())
                                                         .stroke(Stroke::new(1.0, border()))
@@ -10391,8 +12138,9 @@ impl App {
 
     fn render_welcome(&mut self, ui: &mut egui::Ui, t: f32, anim: bool, star_on: bool) {
         let w = ui.available_width();
-        let phase = if anim { t * 1.4 } else { 0.0 };
+        let phase = if anim { t * 1.4 * self.motion_factor() } else { 0.0 };
         let star_tint = star_color_tint(&self.prefs.star_color);
+        let star_color_id = self.prefs.star_color.clone();
         let hero_h = 184.0_f32;
         let (hero, _) = ui.allocate_exact_size(egui::vec2(w, hero_h), Sense::hover());
         let p = ui.painter().clone();
@@ -10403,8 +12151,8 @@ impl App {
             Stroke::new(1.0, mix(border(), accent(), 0.18)),
             egui::StrokeKind::Inside,
         );
-        // Soft accent glow behind the mascot; pulses gently when motion is on.
-        let mc = egui::pos2(hero.center().x, hero.top() + 44.0);
+        // Soft accent glow behind the real crystal mascot; pulses gently when motion is on.
+        let mc = egui::pos2(hero.center().x, hero.top() + 42.0);
         if star_on {
             let pulse = if anim {
                 ((t * 0.9).sin() * 0.5 + 0.5) as u8 * 2
@@ -10412,15 +12160,27 @@ impl App {
                 0
             };
             for (k, a) in [
-                (124.0_f32, 3u8),
-                (102.0, 4),
-                (82.0, 6),
-                (62.0, 8),
-                (44.0, 11),
+                (108.0_f32, 2u8),
+                (86.0, 3),
+                (66.0, 4),
+                (46.0, 6),
             ] {
                 p.circle_filled(mc, k, alpha(star_tint, a + pulse / 2));
             }
-            paint_star_mascot(&p, mc, 23.0, phase, star_tint, true, false);
+            let blink = anim && (t * 0.9).sin() > 0.965;
+            self.paint_star_pet(
+                &p,
+                mc,
+                70.0,
+                phase,
+                &star_color_id,
+                true,
+                true,
+                egui::Vec2::ZERO,
+                blink,
+                1.0,
+                1.0,
+            );
         } else {
             let br = egui::Rect::from_center_size(mc, egui::vec2(38.0, 38.0));
             p.rect_filled(br, 12.0, card());
@@ -10448,13 +12208,13 @@ impl App {
         let over = format!("DR1XXCODE · ВЕРСИЯ {}", crate::updater::APP_VERSION);
         let g_over = p.layout_no_wrap(over, font_semibold(9.2), accent());
         p.galley(
-            egui::pos2(hero.center().x - g_over.size().x * 0.5, hero.top() + 70.0),
+            egui::pos2(hero.center().x - g_over.size().x * 0.5, hero.top() + 77.0),
             g_over,
             accent(),
         );
         let g_title = p.layout_no_wrap("Чем помочь?".to_string(), font_semibold(24.0), text_strong());
         p.galley(
-            egui::pos2(hero.center().x - g_title.size().x * 0.5, hero.top() + 84.0),
+            egui::pos2(hero.center().x - g_title.size().x * 0.5, hero.top() + 91.0),
             g_title,
             text_strong(),
         );
@@ -10465,7 +12225,7 @@ impl App {
         };
         let g_sub = p.layout(sub.to_string(), FontId::proportional(12.5), text_muted(), 560.0);
         p.galley(
-            egui::pos2(hero.center().x - g_sub.size().x * 0.5, hero.top() + 119.0),
+            egui::pos2(hero.center().x - g_sub.size().x * 0.5, hero.top() + 124.0),
             g_sub,
             text_muted(),
         );
@@ -10542,9 +12302,7 @@ impl App {
                     if resp.clicked() {
                         self.input = prompt.to_string();
                         self.focus_composer = true;
-                        if self.prefs.sounds {
-                            play_notify_sound(false);
-                        }
+                        self.play_ui_sound();
                     }
                 }
             });
@@ -10800,10 +12558,20 @@ impl eframe::App for App {
             self.context_loading = false;
         }
 
+        let ctx = ui.ctx().clone();
+        self.ensure_star_textures(&ctx);
+        if self.prefs.star
+            && !self.pet_greeted
+            && self.pet_started.elapsed() >= Duration::from_millis(1200)
+        {
+            self.pet_greeted = true;
+            if self.prefs.star_comments && self.prefs.star_events {
+                self.pet_react("greeting", true, 1.0, None);
+            }
+        }
         self.render_top(ui);
         self.render_bottom_bar(ui);
         self.render_card(ui);
-        let ctx = ui.ctx().clone();
         if self.model_menu_open {
             self.render_model_picker(&ctx);
         }
@@ -10817,7 +12585,7 @@ impl eframe::App for App {
             self.render_appearance_modal(&ctx);
         }
         if self.star_pop {
-            self.render_star_popover(&ctx);
+            self.render_star_settings(&ctx);
         }
         if self.about_pop {
             self.render_about_popover(&ctx);
@@ -10825,6 +12593,7 @@ impl eframe::App for App {
         if self.star_chat_open {
             self.render_star_chat(&ctx);
         }
+        self.render_star_pet(&ctx);
         if self.shield_visible_sent != self.warp_open {
             self.shield_visible_sent = self.warp_open;
             self.send(Cmd::ShieldVisible(self.warp_open));
@@ -10837,6 +12606,9 @@ impl eframe::App for App {
                 return;
             }
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if self.prefs.star && !self.star_chat_open {
+            ctx.request_repaint_after(Duration::from_millis(40));
         }
         ctx.request_repaint_after(Duration::from_millis(140));
     }
