@@ -19,6 +19,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -33,16 +34,16 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("DR1XXCode")]
 [assembly: AssemblyCompany("DR1XXCode")]
 [assembly: AssemblyDescription("DR1XXCode installer")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
 
 namespace DR1XXCodeSetup
 {
     internal static class Core
     {
         public const string Product = "DR1XXCode";
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DR1XXCode";
         public const string AppKey = @"Software\DR1XXCode";
         public const string PayloadResource = "payload.zip";
@@ -490,123 +491,261 @@ namespace DR1XXCodeSetup
     //  Shared window chrome
     // ======================================================================
 
+    internal sealed class SlimProgress : Control
+    {
+        private int _value;
+        public Color TrackColor = Color.FromArgb(228, 233, 238);
+        public Color FillColor = Color.FromArgb(96, 152, 172);
+
+        public int Value
+        {
+            get { return _value; }
+            set
+            {
+                int v = Math.Max(0, Math.Min(100, value));
+                if (v != _value)
+                {
+                    _value = v;
+                    Invalidate();
+                }
+            }
+        }
+
+        public SlimProgress()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
+                | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw
+                | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+            TabStop = false;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            int w = Width;
+            int h = Height;
+            if (w <= 1 || h <= 1) return;
+            using (GraphicsPath track = Ui.RoundRect(new Rectangle(0, 0, w - 1, h - 1), h / 2))
+            using (SolidBrush tb = new SolidBrush(TrackColor))
+            {
+                g.FillPath(tb, track);
+            }
+            if (_value > 0)
+            {
+                int fw = (int)Math.Round((w - 1) * (_value / 100.0));
+                fw = Math.Max(fw, h);
+                fw = Math.Min(fw, w - 1);
+                using (GraphicsPath fill = Ui.RoundRect(new Rectangle(0, 0, fw, h - 1), h / 2))
+                using (SolidBrush fb = new SolidBrush(FillColor))
+                {
+                    g.FillPath(fb, fill);
+                }
+            }
+        }
+    }
+
     internal static class Ui
     {
-        public static readonly Color HeaderBack = Color.FromArgb(28, 38, 46);
+        public static readonly Color HeaderBack = Color.FromArgb(26, 36, 44);
+        public static readonly Color HeaderLine = Color.FromArgb(48, 66, 78);
         public static readonly Color HeaderSub = Color.FromArgb(158, 182, 194);
-        public static readonly Color Accent = Color.FromArgb(96, 152, 172);
-        public static readonly Color Muted = Color.FromArgb(104, 112, 120);
-        public static readonly Color FooterBack = Color.FromArgb(244, 246, 248);
+        public static readonly Color Accent = Color.FromArgb(122, 184, 200);
+        public static readonly Color AccentDeep = Color.FromArgb(96, 152, 172);
+        public static readonly Color Ink = Color.FromArgb(30, 38, 44);
+        public static readonly Color Body = Color.FromArgb(70, 82, 92);
+        public static readonly Color Muted = Color.FromArgb(112, 122, 132);
+        public static readonly Color FooterBack = Color.FromArgb(245, 247, 249);
+        public static readonly Color CardBack = Color.FromArgb(243, 246, 248);
+        public static readonly Color CardBorder = Color.FromArgb(220, 228, 233);
 
-        public static Panel BuildHeader(string subtitle, Icon icon)
+        public static GraphicsPath RoundRect(Rectangle r, int radius)
         {
+            GraphicsPath path = new GraphicsPath();
+            if (r.Width <= 0 || r.Height <= 0) return path;
+            int d = Math.Max(1, Math.Min(radius * 2, Math.Min(r.Width, r.Height)));
+            if (d <= 2)
+            {
+                path.AddRectangle(r);
+                return path;
+            }
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        public static float Dpi(Control c)
+        {
+            try
+            {
+                using (Graphics g = c.CreateGraphics())
+                {
+                    float d = g.DpiX / 96f;
+                    if (d < 1f) d = 1f;
+                    return d;
+                }
+            }
+            catch
+            {
+                return 1f;
+            }
+        }
+
+        public static int Px(float v, float s)
+        {
+            return (int)Math.Round(v * s);
+        }
+
+        public static int TextHeight(string text, Font font, int width)
+        {
+            int total = 0;
+            string[] lines = text.Replace("\r\n", "\n").Split('\n');
+            foreach (string line in lines)
+            {
+                Size sz = TextRenderer.MeasureText(
+                    line.Length == 0 ? " " : line,
+                    font,
+                    new Size(Math.Max(20, width), 4000),
+                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.NoPadding);
+                total += sz.Height;
+            }
+            return total + 4;
+        }
+
+        public static Label MakeLabel(string text, Font font, Color color, Rectangle bounds)
+        {
+            Label l = new Label();
+            l.Text = text;
+            l.Font = font;
+            l.ForeColor = color;
+            l.BackColor = Color.Transparent;
+            l.AutoSize = false;
+            l.UseMnemonic = false;
+            l.Bounds = bounds;
+            return l;
+        }
+
+        public static Panel BuildHeader(string subtitle, Icon icon, float s, out int height)
+        {
+            int hh = Px(104, s);
+            height = hh;
+            int barX = Px(28, s);
+            int barY = Px(26, s);
+            int barW = Px(4, s);
+            int barH = Px(52, s);
             Panel header = new Panel();
             header.Dock = DockStyle.Top;
-            header.Height = 86;
+            header.Height = hh;
             header.BackColor = HeaderBack;
             header.Paint += delegate(object sender, PaintEventArgs e)
             {
-                using (Pen pen = new Pen(Color.FromArgb(52, 70, 82)))
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (Pen pen = new Pen(HeaderLine))
                 {
                     e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
                 }
-                using (SolidBrush accent = new SolidBrush(Color.FromArgb(122, 184, 200)))
+                using (SolidBrush sb = new SolidBrush(Accent))
+                using (GraphicsPath gp = RoundRect(new Rectangle(barX, barY, barW, barH), barW / 2))
                 {
-                    e.Graphics.FillRectangle(accent, 24, 30, 4, 40);
+                    e.Graphics.FillPath(sb, gp);
                 }
             };
 
-            Label title = new Label();
-            title.Text = Core.Product;
-            title.Font = new Font("Segoe UI", 19f, FontStyle.Bold);
-            title.ForeColor = Color.FromArgb(240, 244, 246);
-            title.BackColor = Color.Transparent;
-            title.AutoSize = true;
-            title.Location = new Point(40, 20);
+            int left = Px(46, s);
+            int iconSize = Px(58, s);
+            int rightPad = Px(28, s);
+            Label title = MakeLabel(
+                Core.Product,
+                new Font("Segoe UI", 20f, FontStyle.Bold),
+                Color.FromArgb(242, 246, 248),
+                new Rectangle(left, Px(16, s), 320, Px(44, s)));
+            title.AutoEllipsis = true;
+            Label sub = MakeLabel(
+                subtitle,
+                new Font("Segoe UI", 10f),
+                HeaderSub,
+                new Rectangle(left + Px(1, s), Px(62, s), 320, Px(26, s)));
+            sub.AutoEllipsis = true;
             header.Controls.Add(title);
-
-            Label sub = new Label();
-            sub.Text = subtitle;
-            sub.Font = new Font("Segoe UI", 9.5f, FontStyle.Regular);
-            sub.ForeColor = HeaderSub;
-            sub.BackColor = Color.Transparent;
-            sub.AutoSize = true;
-            sub.Location = new Point(43, 56);
             header.Controls.Add(sub);
 
+            PictureBox pic = null;
             if (icon != null)
             {
-                PictureBox pic = new PictureBox();
+                pic = new PictureBox();
                 pic.Image = icon.ToBitmap();
                 pic.SizeMode = PictureBoxSizeMode.Zoom;
-                pic.Size = new Size(44, 44);
+                pic.Size = new Size(iconSize, iconSize);
                 pic.BackColor = Color.Transparent;
-                pic.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-                pic.Location = new Point(header.Width - 64, 21);
                 header.Controls.Add(pic);
-                header.Resize += delegate(object sender, EventArgs e)
-                {
-                    pic.Left = header.Width - 64;
-                };
             }
+            EventHandler layout = delegate(object sender, EventArgs e)
+            {
+                int tw = Math.Max(80, header.ClientSize.Width - left - iconSize - rightPad - Px(18, s));
+                title.Width = tw;
+                sub.Width = tw;
+                if (pic != null)
+                {
+                    pic.Location = new Point(
+                        header.ClientSize.Width - rightPad - iconSize + Px(4, s),
+                        Math.Max(0, (header.ClientSize.Height - iconSize) / 2));
+                }
+            };
+            header.Resize += layout;
+            layout(header, EventArgs.Empty);
             return header;
         }
 
-        public static Panel BuildFooter(out Button primary, out Button secondary, string primaryText, string secondaryText)
+        public static Panel BuildFooter(out Button primary, out Button secondary, string primaryText, string secondaryText, float s)
         {
+            int fh = Px(66, s);
             Panel footer = new Panel();
             footer.Dock = DockStyle.Bottom;
-            footer.Height = 58;
+            footer.Height = fh;
             footer.BackColor = FooterBack;
             footer.Paint += delegate(object sender, PaintEventArgs e)
             {
-                using (Pen pen = new Pen(Color.FromArgb(222, 226, 230)))
+                using (Pen pen = new Pen(Color.FromArgb(220, 226, 231)))
                 {
                     e.Graphics.DrawLine(pen, 0, 0, footer.Width, 0);
                 }
             };
 
+            int bh = Px(36, s);
+            int by = (fh - bh) / 2;
             Button sec = new Button();
             sec.Text = secondaryText;
-            sec.Width = 104;
-            sec.Height = 32;
+            sec.Font = new Font("Segoe UI", 9.5f);
             sec.FlatStyle = FlatStyle.System;
+            sec.Size = new Size(Px(112, s), bh);
             sec.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            sec.Location = new Point(footer.Width - 24 - sec.Width, 13);
             footer.Controls.Add(sec);
 
             Button pri = new Button();
             pri.Text = primaryText;
-            pri.Width = 164;
-            pri.Height = 32;
+            pri.Font = new Font("Segoe UI", 9.5f, FontStyle.Bold);
             pri.FlatStyle = FlatStyle.System;
+            pri.Size = new Size(Px(170, s), bh);
             pri.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            pri.Location = new Point(sec.Left - 10 - pri.Width, 13);
             footer.Controls.Add(pri);
 
-            footer.Resize += delegate(object sender, EventArgs e)
+            int pad = Px(24, s);
+            int gap = Px(10, s);
+            EventHandler layout = delegate(object sender, EventArgs e)
             {
-                sec.Left = footer.Width - 24 - sec.Width;
-                pri.Left = sec.Left - 10 - pri.Width;
+                sec.Location = new Point(footer.ClientSize.Width - pad - sec.Width, by);
+                pri.Location = new Point(sec.Left - gap - pri.Width, by);
             };
-
-            Font bold = new Font(pri.Font, FontStyle.Bold);
-            pri.Font = bold;
+            footer.Resize += layout;
+            layout(footer, EventArgs.Empty);
 
             primary = pri;
             secondary = sec;
             return footer;
-        }
-
-        public static ProgressBar BuildProgress(int x, int y, int w)
-        {
-            ProgressBar bar = new ProgressBar();
-            bar.Location = new Point(x, y);
-            bar.Size = new Size(w, 14);
-            bar.Minimum = 0;
-            bar.Maximum = 100;
-            bar.Style = ProgressBarStyle.Continuous;
-            return bar;
         }
 
         public static Icon LoadAppIcon()
@@ -627,7 +766,7 @@ namespace DR1XXCodeSetup
         private Panel _body;
         private Label _lblPath;
         private Label _lblStatus;
-        private ProgressBar _bar;
+        private SlimProgress _bar;
         private CheckBox _chkLaunch;
         private Button _btnMain;
         private Button _btnClose;
@@ -638,78 +777,113 @@ namespace DR1XXCodeSetup
         {
             _dir = dir;
             _noLaunch = noLaunch;
+            float s = Ui.Dpi(this);
+            AutoScaleMode = AutoScaleMode.None;
             Text = "Установка " + Core.Product;
             Font = new Font("Segoe UI", 9.75f);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 348);
             BackColor = Color.White;
-            AutoScaleMode = AutoScaleMode.Font;
             try { Icon = Ui.LoadAppIcon(); }
             catch { }
 
-            Panel header = Ui.BuildHeader("Установка для Windows  ·  версия " + Core.Version, Ui.LoadAppIcon());
+            int W = Ui.Px(600, s);
+            int pad = Ui.Px(28, s);
+            int innerW = W - pad * 2;
+
+            int headerH;
+            Panel header = Ui.BuildHeader("Установка для Windows  ·  версия " + Core.Version, Ui.LoadAppIcon(), s, out headerH);
             Controls.Add(header);
-
-            _body = new Panel();
-            _body.Dock = DockStyle.Fill;
-            _body.BackColor = Color.White;
-            Controls.Add(_body);
-            _body.BringToFront();
-
-            Label lead = new Label();
-            lead.Text = Core.Product + " — лёгкий нативный клиент для OpenCode.";
-            lead.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
-            lead.ForeColor = Color.FromArgb(32, 40, 46);
-            lead.AutoSize = true;
-            lead.Location = new Point(26, 18);
-            _body.Controls.Add(lead);
-
-            Label note = new Label();
-            note.Text = "Установка выполняется для текущего пользователя и не требует прав администратора.\r\nБудут добавлены ярлыки в меню «Пуск» и на рабочем столе.";
-            note.ForeColor = Ui.Muted;
-            note.AutoSize = false;
-            note.Location = new Point(26, 48);
-            note.Size = new Size(508, 42);
-            _body.Controls.Add(note);
-
-            _lblPath = new Label();
-            _lblPath.Text = "Папка установки: " + _dir;
-            _lblPath.ForeColor = Color.FromArgb(70, 80, 88);
-            _lblPath.AutoSize = false;
-            _lblPath.AutoEllipsis = true;
-            _lblPath.Location = new Point(26, 98);
-            _lblPath.Size = new Size(508, 22);
-            _body.Controls.Add(_lblPath);
-
-            _bar = Ui.BuildProgress(26, 132, 508);
-            _body.Controls.Add(_bar);
-
-            _lblStatus = new Label();
-            _lblStatus.Text = "Нажмите «Установить», чтобы начать.";
-            _lblStatus.ForeColor = Color.FromArgb(82, 92, 100);
-            _lblStatus.AutoSize = false;
-            _lblStatus.Location = new Point(26, 154);
-            _lblStatus.Size = new Size(508, 40);
-            _body.Controls.Add(_lblStatus);
-
-            _chkLaunch = new CheckBox();
-            _chkLaunch.Text = "Запустить " + Core.Product + " после установки";
-            _chkLaunch.AutoSize = true;
-            _chkLaunch.Location = new Point(26, 198);
-            _chkLaunch.Visible = false;
-            _body.Controls.Add(_chkLaunch);
 
             Button pri;
             Button sec;
-            Panel footer = Ui.BuildFooter(out pri, out sec, "Установить", "Отмена");
+            Panel footer = Ui.BuildFooter(out pri, out sec, "Установить", "Отмена", s);
             Controls.Add(footer);
             _btnMain = pri;
             _btnClose = sec;
             AcceptButton = _btnMain;
             CancelButton = _btnClose;
+
+            Panel body = new Panel();
+            body.Dock = DockStyle.Fill;
+            body.BackColor = Color.White;
+            Controls.Add(body);
+            body.BringToFront();
+
+            int y = Ui.Px(22, s);
+            Font fLead = new Font("Segoe UI", 11.5f, FontStyle.Bold);
+            Label lead = Ui.MakeLabel(
+                Core.Product + " — лёгкий нативный клиент для OpenCode.",
+                fLead, Ui.Ink, new Rectangle(pad, y, innerW, Ui.Px(28, s)));
+            body.Controls.Add(lead);
+            y += Ui.Px(32, s);
+
+            Font fBody = new Font("Segoe UI", 9.75f);
+            string noteText = "Установка выполняется для текущего пользователя и не требует прав администратора. Будут добавлены ярлыки в меню «Пуск» и на рабочем столе.";
+            int noteH = Ui.TextHeight(noteText, fBody, innerW);
+            Label note = Ui.MakeLabel(noteText, fBody, Ui.Body, new Rectangle(pad, y, innerW, noteH));
+            body.Controls.Add(note);
+            y += noteH + Ui.Px(14, s);
+
+            // Rounded info card with the install folder.
+            int cardH = Ui.Px(64, s);
+            Panel card = new Panel();
+            card.Location = new Point(pad, y);
+            card.Size = new Size(innerW, cardH);
+            card.BackColor = Color.White;
+            card.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, card.Width - 1, card.Height - 1);
+                using (GraphicsPath gp = Ui.RoundRect(r, Ui.Px(10, s)))
+                using (SolidBrush sb = new SolidBrush(Ui.CardBack))
+                using (Pen pen = new Pen(Ui.CardBorder))
+                {
+                    e.Graphics.FillPath(sb, gp);
+                    e.Graphics.DrawPath(pen, gp);
+                }
+            };
+            Label cap = Ui.MakeLabel(
+                "ПАПКА УСТАНОВКИ",
+                new Font("Segoe UI", 7.8f, FontStyle.Bold),
+                Ui.Muted,
+                new Rectangle(Ui.Px(14, s), Ui.Px(9, s), innerW - Ui.Px(28, s), Ui.Px(15, s)));
+            card.Controls.Add(cap);
+            _lblPath = Ui.MakeLabel(
+                _dir, fBody, Ui.Ink,
+                new Rectangle(Ui.Px(14, s), Ui.Px(28, s), innerW - Ui.Px(28, s), Ui.Px(24, s)));
+            _lblPath.AutoEllipsis = true;
+            card.Controls.Add(_lblPath);
+            body.Controls.Add(card);
+            y += cardH + Ui.Px(18, s);
+
+            _bar = new SlimProgress();
+            _bar.Location = new Point(pad, y);
+            _bar.Size = new Size(innerW, Ui.Px(10, s));
+            _bar.Value = 0;
+            body.Controls.Add(_bar);
+            y += Ui.Px(22, s);
+
+            // Reserve two lines for the status text so the layout never jumps.
+            int lineH = Ui.TextHeight("Ag", fBody, innerW);
+            _lblStatus = Ui.MakeLabel(
+                "Нажмите «Установить», чтобы начать.",
+                fBody, Ui.Body, new Rectangle(pad, y, innerW, lineH * 2));
+            body.Controls.Add(_lblStatus);
+            y += lineH * 2 + Ui.Px(8, s);
+
+            _chkLaunch = new CheckBox();
+            _chkLaunch.Text = "Запустить " + Core.Product + " после установки";
+            _chkLaunch.Font = fBody;
+            _chkLaunch.AutoSize = true;
+            _chkLaunch.Location = new Point(pad, y);
+            _chkLaunch.Visible = false;
+            body.Controls.Add(_chkLaunch);
+            y += Ui.Px(26, s) + Ui.Px(20, s);
+
+            ClientSize = new Size(W, headerH + footer.Height + y);
 
             _btnMain.Click += OnMainClick;
             _btnClose.Click += delegate(object sender, EventArgs e) { Close(); };
@@ -844,7 +1018,7 @@ namespace DR1XXCodeSetup
         private readonly bool _autoPurge;
         private readonly bool _keepData;
         private Label _lblStatus;
-        private ProgressBar _bar;
+        private SlimProgress _bar;
         private CheckBox _chkData;
         private Button _btnMain;
         private Button _btnClose;
@@ -856,20 +1030,34 @@ namespace DR1XXCodeSetup
             _dir = dir;
             _autoPurge = autoPurge;
             _keepData = keepData;
+            float s = Ui.Dpi(this);
+            AutoScaleMode = AutoScaleMode.None;
             Text = "Удаление " + Core.Product;
             Font = new Font("Segoe UI", 9.75f);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             MinimizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(560, 322);
             BackColor = Color.White;
-            AutoScaleMode = AutoScaleMode.Font;
             try { Icon = Ui.LoadAppIcon(); }
             catch { }
 
-            Panel header = Ui.BuildHeader("Удаление программы  ·  версия " + Core.Version, Ui.LoadAppIcon());
+            int W = Ui.Px(600, s);
+            int pad = Ui.Px(28, s);
+            int innerW = W - pad * 2;
+
+            int headerH;
+            Panel header = Ui.BuildHeader("Удаление программы  ·  версия " + Core.Version, Ui.LoadAppIcon(), s, out headerH);
             Controls.Add(header);
+
+            Button pri;
+            Button sec;
+            Panel footer = Ui.BuildFooter(out pri, out sec, "Удалить", "Отмена", s);
+            Controls.Add(footer);
+            _btnMain = pri;
+            _btnClose = sec;
+            AcceptButton = _btnMain;
+            CancelButton = _btnClose;
 
             Panel body = new Panel();
             body.Dock = DockStyle.Fill;
@@ -877,50 +1065,46 @@ namespace DR1XXCodeSetup
             Controls.Add(body);
             body.BringToFront();
 
-            Label lead = new Label();
-            lead.Text = "Удалить " + Core.Product + " с этого компьютера?";
-            lead.Font = new Font("Segoe UI", 10.5f, FontStyle.Bold);
-            lead.ForeColor = Color.FromArgb(32, 40, 46);
-            lead.AutoSize = true;
-            lead.Location = new Point(26, 18);
+            int y = Ui.Px(22, s);
+            Font fLead = new Font("Segoe UI", 11.5f, FontStyle.Bold);
+            Label lead = Ui.MakeLabel(
+                "Удалить " + Core.Product + " с этого компьютера?",
+                fLead, Ui.Ink, new Rectangle(pad, y, innerW, Ui.Px(28, s)));
             body.Controls.Add(lead);
+            y += Ui.Px(32, s);
 
-            Label note = new Label();
-            note.Text = "Будут удалены файлы программы, ярлыки и записи в реестре.\r\nПапка установки: " + _dir;
-            note.ForeColor = Ui.Muted;
-            note.AutoSize = false;
-            note.Location = new Point(26, 48);
-            note.Size = new Size(508, 42);
+            Font fBody = new Font("Segoe UI", 9.75f);
+            string noteText = "Будут удалены файлы программы, ярлыки и записи в реестре.\r\nПапка установки: " + _dir;
+            int noteH = Ui.TextHeight(noteText, fBody, innerW);
+            Label note = Ui.MakeLabel(noteText, fBody, Ui.Body, new Rectangle(pad, y, innerW, noteH));
             body.Controls.Add(note);
+            y += noteH + Ui.Px(14, s);
 
             _chkData = new CheckBox();
             _chkData.Text = "Также удалить настройки и данные (" + Core.Product + " в %APPDATA%)";
+            _chkData.Font = fBody;
             _chkData.AutoSize = true;
             _chkData.Checked = autoPurge && !keepData;
             _chkData.Enabled = !keepData;
-            _chkData.Location = new Point(26, 98);
+            _chkData.Location = new Point(pad, y);
             body.Controls.Add(_chkData);
+            y += Ui.Px(30, s);
 
-            _bar = Ui.BuildProgress(26, 138, 508);
+            _bar = new SlimProgress();
+            _bar.Location = new Point(pad, y);
+            _bar.Size = new Size(innerW, Ui.Px(10, s));
             _bar.Value = 0;
             body.Controls.Add(_bar);
+            y += Ui.Px(24, s);
 
-            _lblStatus = new Label();
-            _lblStatus.Text = "Нажмите «Удалить», чтобы продолжить.";
-            _lblStatus.ForeColor = Color.FromArgb(82, 92, 100);
-            _lblStatus.AutoSize = false;
-            _lblStatus.Location = new Point(26, 162);
-            _lblStatus.Size = new Size(508, 40);
+            int lineH = Ui.TextHeight("Ag", fBody, innerW);
+            _lblStatus = Ui.MakeLabel(
+                "Нажмите «Удалить», чтобы продолжить.",
+                fBody, Ui.Body, new Rectangle(pad, y, innerW, lineH * 2));
             body.Controls.Add(_lblStatus);
+            y += lineH * 2 + Ui.Px(22, s);
 
-            Button pri;
-            Button sec;
-            Panel footer = Ui.BuildFooter(out pri, out sec, "Удалить", "Отмена");
-            Controls.Add(footer);
-            _btnMain = pri;
-            _btnClose = sec;
-            AcceptButton = _btnMain;
-            CancelButton = _btnClose;
+            ClientSize = new Size(W, headerH + footer.Height + y);
 
             _btnMain.Click += OnMainClick;
             _btnClose.Click += delegate(object sender, EventArgs e) { Close(); };

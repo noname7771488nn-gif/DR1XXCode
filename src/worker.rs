@@ -4,6 +4,7 @@
 use crate::api::Api;
 use crate::context::{self, ContextData};
 use crate::engine::{self, Engine};
+use crate::updater;
 use crate::vpn;
 use crate::warp::{error_message, is_limit_error, probe_model as choose_probe_model};
 use crate::warp_ops::{
@@ -214,6 +215,13 @@ pub enum Cmd {
         xvpn: Option<vpn::XvpnStatus>,
         drama: Option<vpn::DramaStatus>,
     },
+    /// Ask GitHub Releases for the latest version (also runs once at start).
+    CheckUpdate,
+    /// Download the Setup asset of a release and run it silently.
+    InstallUpdate {
+        url: String,
+        version: String,
+    },
     Shutdown,
 }
 
@@ -272,6 +280,21 @@ pub enum Evt {
     },
     WarpPoke,
     Toast(String),
+    /// Result of a GitHub Releases update check.
+    Update {
+        latest: Option<String>,
+        tag: String,
+        url: Option<String>,
+        newer: bool,
+        error: Option<String>,
+    },
+    /// Download progress of the update installer (0..=100).
+    UpdateProgress(u8),
+    /// The installer was launched; the app should close now.
+    UpdateReady {
+        version: String,
+    },
+    UpdateError(String),
 }
 
 pub struct Backend {
@@ -388,6 +411,19 @@ impl Worker {
             self.refresh_sessions(true);
         }
         self.refresh_warp();
+        // Check GitHub Releases for a newer version in the background: the UI
+        // only shows the "Update to vX" pill when an update really exists.
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let info = updater::fetch_latest();
+            let _ = tx.send(Evt::Update {
+                latest: info.latest,
+                tag: info.tag,
+                url: info.url,
+                newer: info.newer,
+                error: info.error,
+            });
+        });
     }
 
     fn emit(&self, evt: Evt) {
@@ -1198,6 +1234,62 @@ impl Worker {
                     let _ = crate::warp::restore_route(&api);
                 }
                 return false;
+            }
+            Cmd::CheckUpdate => {
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    let info = updater::fetch_latest();
+                    let _ = tx.send(Evt::Update {
+                        latest: info.latest,
+                        tag: info.tag,
+                        url: info.url,
+                        newer: info.newer,
+                        error: info.error,
+                    });
+                });
+            }
+            Cmd::InstallUpdate { url, version } => {
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    let dest = updater::installer_path(&version);
+                    let ptx = tx.clone();
+                    match updater::download(&url, &dest, |p| {
+                        let _ = ptx.send(Evt::UpdateProgress(p));
+                    }) {
+                        Ok(_) => {
+                            #[cfg(windows)]
+                            {
+                                use std::os::windows::process::CommandExt;
+                                match std::process::Command::new(&dest)
+                                    .arg("--silent")
+                                    .creation_flags(0x0800_0000)
+                                    .spawn()
+                                {
+                                    Ok(_) => {
+                                        let _ = tx.send(Evt::UpdateReady { version });
+                                    }
+                                    Err(e) => {
+                                        let _ = tx.send(Evt::UpdateError(format!(
+                                            "Не удалось запустить установщик: {e}"
+                                        )));
+                                    }
+                                }
+                            }
+                            #[cfg(not(windows))]
+                            {
+                                let _ = (&dest, &version);
+                                let _ = tx.send(Evt::UpdateError(
+                                    "Автообновление доступно в Windows-версии — скачайте сборку для вашей ОС со страницы релизов.".to_string(),
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Evt::UpdateError(format!(
+                                "Не удалось скачать обновление: {e}"
+                            )));
+                        }
+                    }
+                });
             }
             Cmd::Refresh => {
                 if self.engine.is_none() {
