@@ -8,7 +8,7 @@ LUMINA — собственный визуальный язык DR1XXCode (вд�
 
 | # | Слой | Статус | Что сделано |
 |---|------|--------|-------------|
-| 1 | Foundation | готово | 19 тем: 15 тёмных + 4 светлых (`Porcelain`, `Sakura`, `Arctic`, `Moonlight`) + OLED; поле `Theme::is_light`; миграция `slate → carbon` по `theme_v2`; `src/sound.rs` |
+| 1 | Foundation | готово | 19 тем: 15 тёмных (включая `OLED`) и 4 светлых (`Porcelain`, `Sakura`, `Arctic`, `Moonlight`); поле `Theme::is_light`; миграция `slate → carbon` по `theme_v2`; `src/sound.rs` |
 | 2 | Layout | готово | Левая панель 216 px / рейка 56 px с анимированным сворачиванием, разделы Главная / Агенты / Статистика / Навыки, история чатов (с раскладкой под рейку и панель), статусы движка и WARP V2, «Оформление» |
 | 3 | Lumina | готово | Hero-экран: кольцо 300–420 частиц (золотое сечение, эллипс 0.80, волны, пыль, отталкивание/подсветка курсором), 4-лучевые искры, компаньон в центре орбиты (или векторная эмблема `paint_lumina_star`, если звёздочка выключена), созвездия-нити и падающая звезда (Star 2.0) |
 | 4 | Sound | готово | 6 наборов (`crystal`, `velvet`, `bubble`, `digital`, `mechanical`, `arcade`), 15 интерфейсных cue (`Launch/NewChat/Send/Done/Receive/Toggle/Open/Close/Error/Theme/Star/Click/Preview/Fly/Land`) + 6 мотивов питомца, WAV 44.1 кГц mono 16 бит, `CUE_VERSION = 2`, кэш, `prewarm()`, `PlaySoundW` |
