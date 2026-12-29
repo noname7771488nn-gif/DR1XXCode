@@ -2,7 +2,7 @@
 
 Лёгкое нативное десктоп-приложение для чата с кодинг-агентом **OpenCode** — переосмысление интерфейса olliEcode на Rust + egui. Тёмная тема Slate, мягче и спокойнее оригинала, низкое потребление памяти и быстрый отклик.
 
-> Открытый исходный код, лицензия [MIT](LICENSE). Проект не связан с olliEcode / OpenCode; это независимый клиент к локальному движку `opencode-cli`.
+> Исходный код: [https://github.com/noname7771488nn-gif/DR1XXCode](https://github.com/noname7771488nn-gif/DR1XXCode) · лицензия [MIT](LICENSE). Проект не связан с olliEcode / OpenCode; это независимый клиент к локальному движку `opencode-cli`.
 
 ## Возможности
 

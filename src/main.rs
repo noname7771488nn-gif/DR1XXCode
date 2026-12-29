@@ -6,7 +6,7 @@
 //   * WARP Direct     — classic saved-profile tunnel
 //   * WARP Direct V2  — fresh IP, probe-session verification, used-IP ledger
 //
-// Source code: https://github.com/ (open-source under the MIT license).
+// Source code: https://github.com/noname7771488nn-gif/DR1XXCode (open-source under the MIT license).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
