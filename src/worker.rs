@@ -315,6 +315,7 @@ pub enum Evt {
     /// All-time token usage totals (footer counter, Statistics page).
     Stats(UsageStats),
     SessionSelected {
+        created: bool,
         sid: String,
         model: Option<Value>,
         directory: Option<String>,
@@ -1468,6 +1469,7 @@ impl Worker {
                     }
                 }
                 self.emit(Evt::SessionSelected {
+                    created: false,
                     sid: sid.clone(),
                     model,
                     directory,
@@ -1506,6 +1508,7 @@ impl Worker {
                         self.last_auto_limit_id = None;
                         self.context_sid = None;
                         self.emit(Evt::SessionSelected {
+                            created: true,
                             sid: sid.clone(),
                             model: Some(model),
                             directory: Some(dir),
@@ -1556,6 +1559,7 @@ impl Worker {
                                 self.cur_msgs_sig.clear();
                                 self.last_context_sig.clear();
                                 self.emit(Evt::SessionSelected {
+                                    created: false,
                                     sid: new_sid.clone(),
                                     model: Some(model.clone()),
                                     directory: Some(dir),
@@ -1579,16 +1583,6 @@ impl Worker {
                 match api.prompt_with_files(&sid, &text, &files) {
                     Ok(_) => {
                         self.cur_msgs_sig.clear();
-                        self.emit(
-                            Evt::Toast(
-                                if files.is_empty() {
-                                    "Запрос отправлен."
-                                } else {
-                                    "Запрос с вложениями отправлен."
-                                }
-                                .to_string(),
-                            ),
-                        );
                     }
                     Err(e) => {
                         self.emit(Evt::Toast(format!("Не удалось отправить: {e}")));

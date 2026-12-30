@@ -1,6 +1,8 @@
 // DR1XXCode — egui interface: chat, context breakdown, and the two
 // WARP cards (WARP Direct + WARP Direct V2).
-
+mod workspace;
+mod orbit;
+mod transcript;
 use crate::context::{fmt_short, tool_category, Bucket, ContextData};
 use crate::warp::is_limit_error;
 use crate::warp_ops::{
@@ -71,14 +73,23 @@ fn theme_seed(
     bg: Color32,
     accent: Color32,
 ) -> Theme {
-    let text_strong = Color32::from_rgb(0xee, 0xf2, 0xf6);
-    let card = mix(bg, text_strong, 0.055);
-    let card2 = mix(bg, text_strong, 0.09);
-    let border = mix(bg, text_strong, 0.17);
-    let border_strong = mix(bg, text_strong, 0.30);
-    let text_muted = mix(text_strong, bg, 0.16);
-    let text_faint = mix(text_strong, bg, 0.27);
-    let meta_gray = mix(text_strong, bg, 0.43);
+    let carbon = id == "carbon";
+    let text_strong = Color32::from_rgb(241, 245, 244);
+    let card = if carbon {
+        Color32::from_rgb(34, 38, 38)
+    } else {
+        mix(bg, text_strong, 0.048)
+    };
+    let card2 = mix(bg, text_strong, 0.083);
+    let border = mix(bg, text_strong, 0.105);
+    let border_strong = mix(bg, text_strong, 0.24);
+    let text_muted = mix(text_strong, bg, 0.21);
+    let text_faint = if carbon {
+        Color32::from_rgb(155, 167, 163)
+    } else {
+        mix(text_strong, bg, 0.34)
+    };
+    let meta_gray = mix(text_strong, bg, 0.39);
     let accent_hover = mix(accent, Color32::WHITE, 0.16);
     let send_btn = mix(accent, Color32::WHITE, 0.10);
     Theme {
@@ -107,8 +118,8 @@ fn theme_seed(
         pill_bg_hover: card2,
         hover_overlay: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 16),
         success: Color32::from_rgb(0x9e, 0xdd, 0xb4),
-        warning: Color32::from_rgb(0xf2, 0xcd, 0x86),
-        danger: Color32::from_rgb(0xff, 0xa3, 0xb3),
+        warning: Color32::from_rgb(241, 199, 130),
+        danger: Color32::from_rgb(255, 137, 142),
         error_red: Color32::from_rgb(0xf2, 0x70, 0x70),
         track: mix(bg, text_strong, 0.10),
         user_bubble: mix(card, text_strong, 0.03),
@@ -123,7 +134,7 @@ fn slate_theme() -> Theme {
     Theme {
         id: "slate",
         label: "Slate",
-        tagline: "Blue-grey balance",
+        tagline: "Стальной и голубой",
         is_light: false,
         page_bg: Color32::from_rgb(0x1e, 0x27, 0x2f),
         bg: Color32::from_rgb(0x18, 0x20, 0x26),
@@ -179,7 +190,7 @@ fn light_theme(
     let border_strong = mix(bg, text_strong, 0.30);
     let text_muted = mix(text_strong, bg, 0.16);
     let text_faint = mix(text_strong, bg, 0.32);
-    let meta_gray = mix(text_strong, bg, 0.48);
+    let meta_gray = mix(text_strong, bg, 0.36);
     Theme {
         id,
         label,
@@ -227,15 +238,15 @@ pub fn themes() -> &'static [Theme] {
                 "carbon",
                 "Carbon Mint",
                 "Графит и свежая мята",
-                Color32::from_rgb(0x0c, 0x0f, 0x0f),
-                Color32::from_rgb(0x12, 0x16, 0x16),
+                Color32::from_rgb(16,18,18),
+                Color32::from_rgb(25,28,28),
                 Color32::from_rgb(0x79, 0xea, 0xc4),
             ),
             slate_theme(),
             theme_seed(
                 "espresso",
                 "Espresso",
-                "Warm, rich, restrained",
+                "Кофе и карамель",
                 Color32::from_rgb(0x1b, 0x14, 0x10),
                 Color32::from_rgb(0x21, 0x19, 0x14),
                 Color32::from_rgb(0xdf, 0xbb, 0x8b),
@@ -243,7 +254,7 @@ pub fn themes() -> &'static [Theme] {
             theme_seed(
                 "oxblood",
                 "Oxblood",
-                "Burgundy and rose",
+                "Бордо и роза",
                 Color32::from_rgb(0x1a, 0x0f, 0x12),
                 Color32::from_rgb(0x22, 0x13, 0x18),
                 Color32::from_rgb(0xf0, 0xa7, 0xb8),
@@ -251,7 +262,7 @@ pub fn themes() -> &'static [Theme] {
             theme_seed(
                 "aurora",
                 "Aurora",
-                "Indigo and violet",
+                "Индиго и фиалка",
                 Color32::from_rgb(0x14, 0x13, 0x24),
                 Color32::from_rgb(0x10, 0x10, 0x1c),
                 Color32::from_rgb(0xb6, 0xa4, 0xff),
@@ -259,7 +270,7 @@ pub fn themes() -> &'static [Theme] {
             theme_seed(
                 "phosphor",
                 "Phosphor",
-                "Deep green calm",
+                "Тёмная хвоя",
                 Color32::from_rgb(0x0d, 0x19, 0x12),
                 Color32::from_rgb(0x0b, 0x16, 0x0f),
                 Color32::from_rgb(0x91, 0xe9, 0xa3),
@@ -267,7 +278,7 @@ pub fn themes() -> &'static [Theme] {
             theme_seed(
                 "midnight",
                 "Midnight",
-                "Ink blue and ice",
+                "Чернила и лёд",
                 Color32::from_rgb(0x10, 0x1b, 0x2e),
                 Color32::from_rgb(0x0c, 0x15, 0x25),
                 Color32::from_rgb(0x8f, 0xb8, 0xff),
@@ -276,7 +287,7 @@ pub fn themes() -> &'static [Theme] {
             theme_seed(
                 "graphite",
                 "Graphite",
-                "Neutral charcoal",
+                "Уголь и серебро",
                 Color32::from_rgb(0x19, 0x1a, 0x1d),
                 Color32::from_rgb(0x14, 0x15, 0x17),
                 Color32::from_rgb(0xd4, 0xd6, 0xdc),
@@ -284,7 +295,7 @@ pub fn themes() -> &'static [Theme] {
             theme_seed(
                 "neon",
                 "Neon",
-                "Electric magenta",
+                "Яркая фуксия",
                 Color32::from_rgb(0x1d, 0x12, 0x26),
                 Color32::from_rgb(0x17, 0x0e, 0x1e),
                 Color32::from_rgb(0xf6, 0xa2, 0xe1),
@@ -292,7 +303,7 @@ pub fn themes() -> &'static [Theme] {
             theme_seed(
                 "obsidian",
                 "Obsidian",
-                "Black and bone",
+                "Глубокий чёрный",
                 Color32::from_rgb(0x16, 0x17, 0x19),
                 Color32::from_rgb(0x10, 0x11, 0x12),
                 Color32::from_rgb(0xec, 0xe5, 0xdb),
@@ -1125,14 +1136,27 @@ fn setup_style(ctx: &egui::Context) {
         .push("inter".to_owned());
     ctx.set_fonts(fonts);
 
-    ctx.set_theme(egui::ThemePreference::Dark);
+    apply_palette(ctx);
+}
+
+fn apply_palette(ctx: &egui::Context) {
+    ctx.set_theme(if is_light() {
+        egui::ThemePreference::Light
+    } else {
+        egui::ThemePreference::Dark
+    });
     let mut style = (*ctx.global_style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.scroll.bar_width = 10.0;
     style.spacing.window_margin = egui::Margin::same(14);
     style.spacing.interact_size.y = 26.0;
-    let mut v = egui::Visuals::dark();
+    let mut v = if is_light() {
+        egui::Visuals::light()
+    } else {
+        egui::Visuals::dark()
+    };
+    v.weak_text_color = Some(text_faint());
     v.override_text_color = Some(text_strong());
     v.panel_fill = bg();
     v.window_fill = card();
@@ -1165,10 +1189,9 @@ fn setup_style(ctx: &egui::Context) {
     v.widgets.open.bg_stroke = Stroke::new(1.0, border());
     v.widgets.open.fg_stroke = Stroke::new(1.0, text_strong());
     style.visuals = v;
-    style.text_styles.insert(
-        egui::TextStyle::Body,
-        FontId::new(13.0, FontFamily::Proportional),
-    );
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
     style.text_styles.insert(
         egui::TextStyle::Button,
         FontId::new(13.0, FontFamily::Proportional),
@@ -1656,7 +1679,8 @@ fn tool_label(name: &str) -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Icon {
-    Menu,
+    Settings,
+    Focus,
     Search,
     Plus,
     Grid,
@@ -1703,12 +1727,19 @@ fn arc_points(c: egui::Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<egui::Po
 fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
     let s = Stroke::new(1.45, color);
     match icon {
-        Icon::Menu => {
-            for dy in [-4.4, 0.0, 4.4] {
-                p.line_segment(
-                    [egui::pos2(c.x - 6.0, c.y + dy), egui::pos2(c.x + 6.0, c.y + dy)],
-                    s,
-                );
+        Icon::Settings => {
+            for j in 0..8 {
+                let v=egui::Vec2::angled(j as f32*std::f32::consts::FRAC_PI_4);
+                p.line_segment([c+v*5.,c+v*6.6], Stroke::new(2.,color));
+            }
+            p.circle_stroke(c,5.,s);
+            p.circle_stroke(c,1.7,s);
+        }
+        Icon::Focus => {
+            for j in 0..4 {
+                let v=egui::Vec2::angled(j as f32*std::f32::consts::FRAC_PI_2);
+                let u=v.rot90();
+                p.add(egui::Shape::line(vec![c+v*6.+u*2.,c+v*6.+u*6.,c+v*2.+u*6.],s));
             }
         }
         Icon::Search => {
@@ -2130,24 +2161,6 @@ fn advance_anim(cur: &mut f32, open: bool, dt: f32, dur: f32) {
     }
 }
 
-/// Shared "Новый чат" button surface used by both sidebar layers.
-fn draw_new_chat_surface(p: &egui::Painter, nc: egui::Rect, hov: bool) {
-    p.rect_filled(
-        nc,
-        10.0,
-        if hov {
-            mix(card(), accent(), 0.24)
-        } else {
-            mix(card(), accent(), 0.14)
-        },
-    );
-    p.rect_stroke(
-        nc,
-        10.0,
-        Stroke::new(1.0, mix(border(), accent(), if hov { 0.6 } else { 0.32 })),
-        egui::StrokeKind::Inside,
-    );
-}
 
 fn icon_button(
     ui: &mut egui::Ui,
@@ -2176,15 +2189,6 @@ fn paint_caret(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     ));
 }
 
-fn rune_text_format(size: f32, color: Color32) -> egui::TextFormat {
-    egui::TextFormat::simple(FontId::new(size, FontFamily::Proportional), color)
-}
-
-fn underlined_format(size: f32, color: Color32) -> egui::TextFormat {
-    let mut f = rune_text_format(size, color);
-    f.underline = Stroke::new(1.0, mix(bg(), color, 0.45));
-    f
-}
 
 fn wrapped_job(
     text: &str,
@@ -2217,68 +2221,7 @@ fn err_text_color() -> Color32 {
     }
 }
 
-fn tools_summary_job(tools: &[ToolView], size: f32, hovered: bool) -> egui::text::LayoutJob {
-    let (parts, errors) = tools_summary_parts(tools);
-    let verb_col = if hovered { text_strong() } else { text_muted() };
-    let mut job = egui::text::LayoutJob::default();
-    for (i, (verb, num)) in parts.iter().enumerate() {
-        if i > 0 {
-            job.append(" · ", 0.0, rune_text_format(size, meta_gray()));
-        }
-        job.append(verb, 0.0, rune_text_format(size, verb_col));
-        job.append(" ", 0.0, rune_text_format(size, verb_col));
-        job.append(
-            num,
-            0.0,
-            egui::TextFormat::simple(font_semibold(size), text_strong()),
-        );
-    }
-    if errors > 0 {
-        job.append(" · ", 0.0, rune_text_format(size, meta_gray()));
-        job.append(
-            &format!("ошибок: {errors}"),
-            0.0,
-            rune_text_format(size, verb_col),
-        );
-    }
-    job
-}
 
-/// Flat activity disclosure: "Выполнено 26 команд · Прочитано 7 файлов ▾"
-/// with the muted verb row, emphasized counts and the small CSS-triangle caret.
-fn rune_tools_row(ui: &mut egui::Ui, width: f32, tools: &[ToolView]) -> bool {
-    let size = 13.5;
-    let (_, errors) = tools_summary_parts(tools);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 26.0), Sense::click());
-    let job = tools_summary_job(tools, size, resp.hovered());
-    let galley = ui.painter().layout_job(job);
-    let p = ui.painter();
-    let top = rect.center().y - galley.size().y * 0.5;
-    p.galley(egui::pos2(rect.left(), top), galley.clone(), text_strong());
-    let caret_cx = rect.left() + galley.size().x + 7.0 + 3.6;
-    paint_caret(
-        p,
-        egui::pos2(caret_cx, rect.center().y),
-        alpha(text_muted(), 204),
-    );
-    if errors > 0 {
-        let badge = "есть ошибки";
-        let gb = p.layout_no_wrap(
-            badge.to_string(),
-            FontId::new(11.0, FontFamily::Proportional),
-            err_badge_color(),
-        );
-        p.galley(
-            egui::pos2(
-                caret_cx + 3.6 + 8.0,
-                rect.center().y - gb.size().y * 0.5,
-            ),
-            gb,
-            err_badge_color(),
-        );
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-}
 
 /// Separate reasoning disclosure: "Размышления 12 с ▾" (semibold 650 label,
 /// 12px gray meta, CSS-triangle caret).
@@ -2889,15 +2832,9 @@ fn render_markdown(ui: &mut egui::Ui, text: &str) {
                 .corner_radius(9)
                 .inner_margin(egui::Margin::symmetric(12, 10))
                 .show(ui, |ui| {
-                    ui.set_min_width((width - 26.0).max(80.0));
-                    let job = wrapped_job(
-                        code.trim_end(),
-                        FontId::new(12.0, FontFamily::Monospace),
-                        text_strong(),
-                        (width - 26.0).max(80.0),
-                        Some(18.6),
-                    );
-                    ui.add(egui::Label::new(job));
+                    let inner = (width - 26.0).max(80.0);
+                    ui.set_width(inner);
+                    transcript::code(ui, &code, trimmed.trim_start_matches('`').trim(), inner);
                 });
             ui.add_space(10.0);
             continue;
@@ -2985,17 +2922,6 @@ fn draw_chevron_down(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     p.line_segment([egui::pos2(c.x + 4.2, c.y - 1.8), egui::pos2(c.x, c.y + 2.4)], s);
 }
 
-fn top_icon_button(ui: &mut egui::Ui, icon: Icon, active: bool, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), Sense::click());
-    if active || resp.hovered() {
-        ui.painter()
-            .rect_filled(rect, 6, if active { tab_active_bg() } else { hover_overlay() });
-    }
-    let col = if active { text_strong() } else { text_muted() };
-    paint_icon(ui.painter(), rect.center(), icon, col);
-    let r = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if tip.is_empty() { r } else { r.on_hover_text(tip) }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WinBtn {
@@ -3035,88 +2961,6 @@ fn win_control_at(ui: &mut egui::Ui, rect: egui::Rect, kind: WinBtn) -> bool {
     resp.clicked()
 }
 
-fn paint_account_pill(
-    ui: &mut egui::Ui,
-    rect: egui::Rect,
-    label: &str,
-    id: &str,
-    tip: &str,
-) -> bool {
-    let resp = ui.interact(rect, ui.id().with(id), Sense::click());
-    let p = ui.painter();
-    let hovered = resp.hovered();
-    p.rect_filled(rect, 7, if hovered { card2() } else { card() });
-    p.rect_stroke(
-        rect,
-        7,
-        Stroke::new(1.0, if hovered { border_strong() } else { border() }),
-        egui::StrokeKind::Inside,
-    );
-    let dot = warning();
-    p.circle_filled(
-        egui::pos2(rect.left() + 13.5, rect.center().y),
-        5.0,
-        alpha(dot, 50),
-    );
-    p.circle_filled(egui::pos2(rect.left() + 13.5, rect.center().y), 3.5, dot);
-    let txt = if hovered { text_strong() } else { text_muted() };
-    let g = p.layout_no_wrap(label.to_string(), font_semibold(11.0), txt);
-    p.galley(
-        egui::pos2(rect.left() + 23.0, rect.center().y - g.size().y * 0.5),
-        g,
-        txt,
-    );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(tip)
-        .clicked()
-}
-
-fn win_control(ui: &mut egui::Ui, kind: WinBtn) -> bool {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(46.0, 44.0), Sense::hover());
-    win_control_at(ui, rect, kind)
-}
-
-fn rune_pill(
-    ui: &mut egui::Ui,
-    label: &str,
-    active: bool,
-    dot: Option<Color32>,
-    tip: &str,
-) -> egui::Response {
-    let font = if active {
-        font_semibold(13.0)
-    } else {
-        FontId::new(13.0, FontFamily::Proportional)
-    };
-    let txt_col = if active { on_accent() } else { text_muted() };
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_string(), font, txt_col);
-    let dot_w = if dot.is_some() { 13.0 } else { 0.0 };
-    let w = galley.size().x + 28.0 + dot_w;
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 32.0), Sense::click());
-    let p = ui.painter();
-    let bgc = if active {
-        if resp.hovered() { accent_hover() } else { accent() }
-    } else if resp.hovered() {
-        pill_bg_hover()
-    } else {
-        pill_bg()
-    };
-    p.rect_filled(rect, 9, bgc);
-    let mut tx = rect.left() + 14.0;
-    if let Some(c) = dot {
-        p.circle_filled(egui::pos2(tx + 4.0, rect.center().y), 4.0, c);
-        tx += 13.0;
-    }
-    p.galley(
-        egui::pos2(tx, rect.center().y - galley.size().y * 0.5),
-        galley,
-        txt_col,
-    );
-    let r = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    if tip.is_empty() { r } else { r.on_hover_text(tip) }
-}
 
 fn semi_inline(text: &str, size: f32, color: Color32) -> egui::text::LayoutJob {
     egui::text::LayoutJob::simple_singleline(text.to_string(), font_semibold(size), color)
@@ -3176,24 +3020,33 @@ fn nav_page_header(ui: &mut egui::Ui, width: f32, title: &str, subtitle: &str) {
     p.galley(egui::pos2(r.left(), r.top() + 38.0), g, text_muted());
 }
 
-fn model_selector_widget(
-    ui: &mut egui::Ui,
-    model: Option<&ModelItem>,
-    menu_open: bool,
-) -> egui::Response {
+fn model_selector_widget(ui: &mut egui::Ui, model: Option<&ModelItem>, menu_open: bool) -> egui::Response {
     let name = model
         .map(|m| m.name.clone())
         .unwrap_or_else(|| "Модель недоступна".to_string());
     let col = text_muted();
     let font = FontId::new(13.0, FontFamily::Proportional);
     let full = ui.painter().layout_no_wrap(name, font.clone(), col);
-    let max_name = 210.0_f32;
+    let reserve = if model.is_some_and(|m| m.variants.len() > 1) {
+        158.
+    } else {
+        46.
+    };
+    let max_name = (ui.available_width() - reserve - 38.).clamp(40., 320.);
     let text_w = full.size().x.min(max_name);
     let w = 11.0 + text_w + 4.0 + 16.0 + 7.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() || menu_open {
-        p.rect_filled(rect, 6, if menu_open { tab_active_bg() } else { hover_overlay() });
+        p.rect_filled(
+            rect,
+            6,
+            if menu_open {
+                tab_active_bg()
+            } else {
+                hover_overlay()
+            },
+        );
     }
     let mut job = egui::text::LayoutJob::simple_singleline(
         model
@@ -3217,7 +3070,7 @@ fn model_selector_widget(
         col,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Выбрать модель (Ctrl+' )")
+        .on_hover_text("Выбрать модель или подключить провайдера")
 }
 
 /// Composer variant picker ("Max" / "High" ...), same flat 28px style.
@@ -3227,19 +3080,25 @@ fn variant_selector_widget(
     current: Option<&str>,
     menu_open: bool,
 ) -> egui::Response {
-    let label = current
-        .map(capitalize)
-        .unwrap_or_else(|| "Default".to_string());
+    let label = current.map(capitalize).unwrap_or_else(|| "Стандарт".to_string());
     let enabled = variants.len() > 1;
     let col = if enabled { text_muted() } else { text_faint() };
-    let g = ui
-        .painter()
-        .layout_no_wrap(label, FontId::new(13.0, FontFamily::Proportional), col);
+    let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::proportional(12.), col);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(74.);
+    let g = ui.painter().layout_job(job);
     let w = 11.0 + g.size().x + 4.0 + 16.0 + 7.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
     let p = ui.painter();
     if enabled && (resp.hovered() || menu_open) {
-        p.rect_filled(rect, 6, if menu_open { tab_active_bg() } else { hover_overlay() });
+        p.rect_filled(
+            rect,
+            6,
+            if menu_open {
+                tab_active_bg()
+            } else {
+                hover_overlay()
+            },
+        );
     }
     p.galley(
         egui::pos2(rect.left() + 11.0, rect.center().y - g.size().y * 0.5),
@@ -3422,14 +3281,6 @@ fn paint_chevron_right(p: &egui::Painter, c: egui::Pos2, color: Color32) {
     p.line_segment([egui::pos2(c.x + 2.2, c.y), egui::pos2(c.x - 2.2, c.y + 4.2)], s);
 }
 
-fn paint_sliders(p: &egui::Painter, c: egui::Pos2, color: Color32) {
-    let s = Stroke::new(1.45, color);
-    for (dy, knob_dx) in [(-3.6_f32, 2.6_f32), (3.6_f32, -2.6_f32)] {
-        let y = c.y + dy;
-        p.line_segment([egui::pos2(c.x - 6.5, y), egui::pos2(c.x + 6.5, y)], s);
-        p.circle_filled(egui::pos2(c.x + knob_dx, y), 2.1, color);
-    }
-}
 
 fn build_picker_entries(
     models: &[ModelItem],
@@ -3492,7 +3343,7 @@ fn build_picker_entries(
         .filter_map(|k| key_to_idx.get(k).copied())
         .collect();
     if !fav_idx.is_empty() {
-        out.push(PickerEntry::Header("Favorites".to_string()));
+        out.push(PickerEntry::Header("Избранные".to_string()));
         for i in fav_idx {
             used.insert(model_key(&models[i]));
             out.push(PickerEntry::Row {
@@ -3507,7 +3358,7 @@ fn build_picker_entries(
         .filter_map(|k| key_to_idx.get(k).copied())
         .collect();
     if !recent_idx.is_empty() {
-        out.push(PickerEntry::Header("Recent".to_string()));
+        out.push(PickerEntry::Header("Недавние".to_string()));
         for i in recent_idx {
             used.insert(model_key(&models[i]));
             out.push(PickerEntry::Row {
@@ -3545,12 +3396,12 @@ enum NavPage {
 }
 
 pub struct App {
+    work: workspace::Workspace,
     backend: Backend,
     sessions: Vec<SessionItem>,
     sessions_loaded: bool,
     /// All-time token usage from the engine (footer counter + Statistics).
     stats: Option<UsageStats>,
-    auto_selected: bool,
     current_sid: Option<String>,
     current_dir: Option<String>,
     /// Parsed turns for the current session; rebuilt only when messages change.
@@ -3632,7 +3483,7 @@ pub struct App {
     focus_search: bool,
     focus_composer: bool,
     /// Composer "Auto JB" switch (visual state in this build).
-    autojb: bool,
+
     /// Footer WARP pill: mask the current IP as "•••••••• · OTP".
     mask_ip: bool,
     /// Shield modal view: false = Simple (Usage Shield overview), true = Advanced.
@@ -3777,7 +3628,6 @@ impl App {
             sessions: Vec::new(),
             sessions_loaded: false,
             stats: None,
-            auto_selected: false,
             current_sid: None,
             current_dir: None,
             turns: Vec::new(),
@@ -3838,8 +3688,8 @@ impl App {
             variant_menu_open: false,
             context_raw: false,
             focus_search: false,
-            focus_composer: false,
-            autojb: false,
+            focus_composer: true,
+            work: workspace::Workspace::load(),
             mask_ip: true,
             shield_advanced: false,
             shield_card: 3,
@@ -4008,6 +3858,7 @@ impl App {
     }
 
     fn close_model_picker(&mut self) {
+        self.focus_composer = true;
         self.model_menu_open = false;
         self.model_flyout = false;
         self.model_query.clear();
@@ -4116,12 +3967,7 @@ impl App {
                             .map(|s| s.id.clone())
                             .collect();
                     }
-                    if self.current_sid.is_none() && !self.auto_selected && !self.sessions.is_empty()
-                    {
-                        self.auto_selected = true;
-                        let sid = self.sessions[0].id.clone();
-                        self.send(Cmd::SelectSession(sid));
-                    }
+                    // Start on a clean workspace. History remains available without creating a session.
                 }
                 Evt::Stats(st) => {
                     self.stats = Some(st);
@@ -4186,10 +4032,11 @@ impl App {
                     self.send(Cmd::SetModel(model));
                 }
                 Evt::SessionSelected {
-                    sid,
+                    created, sid,
                     model,
                     directory,
                 } => {
+                    self.swap_draft(&sid, created);
                     self.current_sid = Some(sid.clone());
                     self.current_dir = directory;
                     self.add_tab(&sid);
@@ -4197,6 +4044,7 @@ impl App {
                     self._last_len = 0;
                     self.auto_scroll_pending = true;
                     self.busy = false;
+                    self.prev_busy = false;
                     self.expanded_tools.clear();
                     self.expanded_reasoning.clear();
                     self.expanded_thoughts.clear();
@@ -4254,7 +4102,7 @@ impl App {
                     if self.current_sid.as_deref() == Some(sid.as_str()) {
                         let len = messages.len();
                         if len != self._last_len {
-                            self.auto_scroll_pending = true;
+                            if self._last_len == 0 { self.auto_scroll_pending = true; }
                             self._last_len = len;
                         }
                         self.busy = busy;
@@ -4365,6 +4213,10 @@ impl App {
         if (text.is_empty() && self.attachments.is_empty()) || self.busy {
             return;
         }
+        if !self.engine_ok {
+            self.show_toast("Движок ещё подключается. Черновик сохранён в окне.".into());
+            return;
+        }
         let files: Vec<Value> = self
             .attachments
             .iter()
@@ -4376,6 +4228,7 @@ impl App {
                 })
             })
             .collect();
+        self.work.departure = self.work.orbit.take().map(|rect| (Instant::now(), rect));
         self.input.clear();
         self.attachments.clear();
         self.busy = true;
@@ -4449,6 +4302,8 @@ impl App {
         self.welcome_anim = 0.0;
         self.play_sfx(crate::sound::Sfx::NewChat);
         let model = self.selected_model_value();
+
+        self.context_open=false;
         self.send(Cmd::NewSession(model));
     }
 
@@ -4456,805 +4311,18 @@ impl App {
     // LUMINA left navigation sidebar + workspace pages (base layer)
     // -----------------------------------------------------------------------
 
-    fn render_nav_sidebar(&mut self, ui: &mut egui::Ui) {
-        enum NavAct {
-            Toggle,
-            NewChat,
-            Page(NavPage),
-            Select(String),
-            Appearance,
-        }
-        // Layer 5 motion: panel width interpolates between the 56 px icon rail
-        // and the 216 px expanded panel; both layers cross-fade.
-        let w = 56.0 + 160.0 * ease_in_out_cubic(self.nav_anim);
-        let expanded = w > 136.0;
-        let ta = ((w - 156.0) / 48.0).clamp(0.0, 1.0);
-        let ra = (1.0 - (w - 56.0) / 44.0).clamp(0.0, 1.0);
-        let mut act: Option<NavAct> = None;
-        let items: [(NavPage, &'static str, Icon); 4] = [
-            (NavPage::Home, "Главная", Icon::Home),
-            (NavPage::Agents, "Агенты", Icon::Bot),
-            (NavPage::Usage, "Статистика", Icon::Chart),
-            (NavPage::Skills, "Навыки", Icon::Sparkles),
-        ];
-        egui::Panel::left("drx_left_nav")
-            .exact_size(w)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(page_bg()))
-            .show(ui, |ui| {
-                let area = ui.max_rect();
-                ui.painter().line_segment(
-                    [
-                        egui::pos2(area.right() - 0.5, area.top()),
-                        egui::pos2(area.right() - 0.5, area.bottom()),
-                    ],
-                    Stroke::new(1.0, mix(page_bg(), border(), 0.45)),
-                );
-                let pad = 12.0_f32;
-                let cx = area.left() + 28.0;
-                let foot_top = area.bottom() - 190.0;
-                let nc_y = area.top() + 52.0;
-                let user_name = os_profile_name();
-                let initials = profile_initials(&user_name);
-                let avatar_col = profile_avatar_color(&user_name);
-
-                // ---- Hit areas for the active layout (registered once: no
-                // duplicate ids while the two layers cross-fade) ----
-                let logo_rect = egui::Rect::from_min_size(
-                    egui::pos2(
-                        if expanded { area.left() + pad } else { cx - 14.0 },
-                        area.top() + 11.0,
-                    ),
-                    egui::vec2(28.0, 28.0),
-                );
-                let logo_resp = ui.interact(logo_rect, ui.id().with("nav_logo"), Sense::click());
-                let logo_h = logo_resp.hovered();
-                if !expanded
-                    && logo_resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Развернуть панель")
-                        .clicked()
-                {
-                    act = Some(NavAct::Toggle);
-                }
-
-                let nc_rect = if expanded {
-                    egui::Rect::from_min_size(
-                        egui::pos2(area.left() + pad, nc_y),
-                        egui::vec2((w - pad * 2.0).max(36.0), 36.0),
-                    )
-                } else {
-                    egui::Rect::from_center_size(
-                        egui::pos2(cx, nc_y + 18.0),
-                        egui::vec2(36.0, 36.0),
-                    )
-                };
-                let nc_resp = ui.interact(nc_rect, ui.id().with("nav_new_chat"), Sense::click());
-                let nc_h = nc_resp.hovered();
-                if nc_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Новый чат")
-                    .clicked()
-                {
-                    act = Some(NavAct::NewChat);
-                }
-
-                let mut item_hover: [bool; 4] = [false; 4];
-                let mut item_rects: [egui::Rect; 4] = [egui::Rect::NOTHING; 4];
-                for (idx, (page, label, _icon)) in items.iter().enumerate() {
-                    let y = area.top() + 102.0 + idx as f32 * 38.0;
-                    let r = if expanded {
-                        egui::Rect::from_min_size(
-                            egui::pos2(area.left() + pad, y),
-                            egui::vec2((w - pad * 2.0).max(36.0), 34.0),
-                        )
-                    } else {
-                        egui::Rect::from_center_size(
-                            egui::pos2(cx, y + 17.0),
-                            egui::vec2(38.0, 34.0),
-                        )
-                    };
-                    let resp = ui.interact(r, ui.id().with(("nav_item", *label)), Sense::click());
-                    item_hover[idx] = resp.hovered();
-                    item_rects[idx] = r;
-                    if resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(*label)
-                        .clicked()
-                    {
-                        act = Some(NavAct::Page(*page));
-                    }
-                }
-
-                let collapse = if expanded && w >= 184.0 {
-                    let cr = egui::Rect::from_min_size(
-                        egui::pos2(area.right() - pad - 24.0, area.top() + 13.0),
-                        egui::vec2(24.0, 24.0),
-                    );
-                    let resp = ui.interact(cr, ui.id().with("nav_collapse"), Sense::click());
-                    let hov = resp.hovered();
-                    if resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Свернуть панель")
-                        .clicked()
-                    {
-                        act = Some(NavAct::Toggle);
-                    }
-                    Some((cr, hov))
-                } else {
-                    None
-                };
-
-                let app_rect = if expanded {
-                    egui::Rect::from_min_size(
-                        egui::pos2(area.left() + pad, foot_top + 150.0),
-                        egui::vec2((w - pad * 2.0).max(36.0), 30.0),
-                    )
-                } else {
-                    egui::Rect::from_center_size(
-                        egui::pos2(cx, area.bottom() - 34.0),
-                        egui::vec2(38.0, 34.0),
-                    )
-                };
-                let app_resp = ui.interact(
-                    app_rect,
-                    ui.id().with(if expanded {
-                        "nav_appearance"
-                    } else {
-                        "nav_appearance_rail"
-                    }),
-                    Sense::click(),
-                );
-                let app_h = app_resp.hovered();
-                if app_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(if expanded {
-                        "Темы и палитры LUMINA"
-                    } else {
-                        "Оформление"
-                    })
-                    .clicked()
-                {
-                    act = Some(NavAct::Appearance);
-                }
-
-                let profile_rect = if expanded {
-                    egui::Rect::from_min_size(
-                        egui::pos2(area.left() + pad - 4.0, foot_top + 6.0),
-                        egui::vec2((w - pad * 2.0 + 8.0).max(44.0), 40.0),
-                    )
-                } else {
-                    egui::Rect::from_center_size(
-                        egui::pos2(cx, area.bottom() - 142.0),
-                        egui::vec2(40.0, 40.0),
-                    )
-                };
-                let profile_resp = ui.interact(
-                    profile_rect,
-                    ui.id().with(if expanded { "nav_profile" } else { "nav_profile_rail" }),
-                    if expanded { Sense::hover() } else { Sense::click() },
-                );
-                let profile_h = profile_resp.hovered();
-                let profile_tip = format!("{user_name} · локальный профиль DR1XXCode");
-                if expanded {
-                    let _ = profile_resp.on_hover_text(profile_tip);
-                } else if profile_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(profile_tip)
-                    .clicked()
-                {
-                    act = Some(NavAct::Toggle);
-                }
-                let tokens_rect = if expanded {
-                    egui::Rect::from_min_size(
-                        egui::pos2(area.left() + pad, foot_top + 54.0),
-                        egui::vec2((w - pad * 2.0).max(36.0), 48.0),
-                    )
-                } else {
-                    egui::Rect::from_center_size(
-                        egui::pos2(cx, area.bottom() - 96.0),
-                        egui::vec2(46.0, 38.0),
-                    )
-                };
-                let tokens_tip = match &self.stats {
-                    Some(st) => stats_breakdown_tip(st),
-                    None => "Статистика токенов появится, когда движок будет на связи.".to_string(),
-                };
-                let tokens_resp = ui
-                    .interact(
-                        tokens_rect,
-                        ui.id().with(if expanded { "nav_tokens" } else { "nav_tokens_rail" }),
-                        Sense::click(),
-                    )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(tokens_tip);
-                let tokens_h = tokens_resp.hovered();
-                if tokens_resp.clicked() {
-                    act = Some(NavAct::Page(NavPage::Usage));
-                }
-
-                // ================= Rail layer (fades out while expanding) =================
-                if ra > 0.001 {
-                    let mut p = ui.painter().clone();
-                    p.set_opacity(ra);
-                    let logo = egui::Rect::from_min_size(
-                        egui::pos2(cx - 14.0, area.top() + 11.0),
-                        egui::vec2(28.0, 28.0),
-                    );
-                    if logo_h && !expanded {
-                        p.rect_filled(logo.expand(3.0), 10.0, hover_overlay());
-                    }
-                    p.rect_filled(logo, 9.0, mix(card(), accent(), 0.16));
-                    p.rect_stroke(
-                        logo,
-                        9.0,
-                        Stroke::new(1.0, mix(border(), accent(), 0.5)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let lg = p.layout_no_wrap("DR".to_string(), font_semibold(10.5), accent());
-                    p.galley(
-                        egui::pos2(
-                            logo.center().x - lg.size().x * 0.5,
-                            logo.center().y - lg.size().y * 0.5,
-                        ),
-                        lg,
-                        accent(),
-                    );
-
-                    let nc = egui::Rect::from_center_size(
-                        egui::pos2(cx, nc_y + 18.0),
-                        egui::vec2(36.0, 36.0),
-                    );
-                    draw_new_chat_surface(&p, nc, nc_h && !expanded);
-                    paint_icon(&p, nc.center(), Icon::Plus, accent());
-
-                    for (idx, (page, _label, icon)) in items.iter().enumerate() {
-                        let active = self.nav_page == *page;
-                        let hov = item_hover[idx] && !expanded;
-                        let r = egui::Rect::from_center_size(
-                            egui::pos2(cx, area.top() + 102.0 + idx as f32 * 38.0 + 17.0),
-                            egui::vec2(38.0, 34.0),
-                        );
-                        if active {
-                            p.rect_filled(r, 9.0, mix(card(), accent(), 0.13));
-                            p.rect_filled(
-                                egui::Rect::from_min_size(
-                                    egui::pos2(r.left(), r.top() + 8.0),
-                                    egui::vec2(3.0, r.height() - 16.0),
-                                ),
-                                1.5,
-                                accent(),
-                            );
-                        } else if hov {
-                            p.rect_filled(r, 9.0, hover_overlay());
-                        }
-                        let icol = if active {
-                            accent()
-                        } else if hov {
-                            text_strong()
-                        } else {
-                            text_muted()
-                        };
-                        paint_icon(&p, r.center(), *icon, icol);
-                    }
-
-                    // Profile avatar (click expands the sidebar).
-                    let av_c = egui::pos2(cx, area.bottom() - 142.0);
-                    let av_h = profile_h && !expanded;
-                    if av_h {
-                        p.circle_filled(av_c, 18.5, hover_overlay());
-                    }
-                    p.circle_filled(av_c, 14.5, avatar_col);
-                    let ig = p.layout_no_wrap(initials.clone(), font_semibold(10.0), Color32::WHITE);
-                    p.galley(
-                        egui::pos2(av_c.x - ig.size().x * 0.5, av_c.y - ig.size().y * 0.5),
-                        ig,
-                        Color32::WHITE,
-                    );
-
-                    // Engine / WARP status dots.
-                    let ed = if self.engine_ok { success() } else { danger() };
-                    let wd = if self.v2_status.connected {
-                        success()
-                    } else if self.v2_status.busy {
-                        warning()
-                    } else {
-                        text_faint()
-                    };
-                    p.circle_filled(egui::pos2(cx - 5.0, area.bottom() - 171.0), 2.8, ed);
-                    p.circle_filled(egui::pos2(cx + 5.0, area.bottom() - 171.0), 2.8, wd);
-
-                    // Compact token counter.
-                    let tr_h = tokens_h && !expanded;
-                    let tr_card = egui::Rect::from_center_size(
-                        egui::pos2(cx, area.bottom() - 96.0),
-                        egui::vec2(44.0, 38.0),
-                    );
-                    p.rect_filled(
-                        tr_card,
-                        10.0,
-                        if tr_h { mix(card(), accent(), 0.09) } else { card() },
-                    );
-                    p.rect_stroke(
-                        tr_card,
-                        10.0,
-                        Stroke::new(
-                            1.0,
-                            if tr_h { mix(border(), accent(), 0.5) } else { border() },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    let (tnum, tunit) = match &self.stats {
-                        Some(st) => fmt_tokens_pair(st.total()),
-                        None => ("—".to_string(), "ток."),
-                    };
-                    p.text(
-                        egui::pos2(cx, tr_card.center().y - 5.5),
-                        Align2::CENTER_CENTER,
-                        tnum,
-                        font_semibold(11.5),
-                        text_strong(),
-                    );
-                    p.text(
-                        egui::pos2(cx, tr_card.center().y + 8.0),
-                        Align2::CENTER_CENTER,
-                        tunit,
-                        FontId::proportional(8.6),
-                        meta_gray(),
-                    );
-
-                    let pr = egui::Rect::from_center_size(
-                        egui::pos2(cx, area.bottom() - 34.0),
-                        egui::vec2(38.0, 34.0),
-                    );
-                    let ph = app_h && !expanded;
-                    if ph {
-                        p.rect_filled(pr, 9.0, hover_overlay());
-                    }
-                    paint_icon(
-                        &p,
-                        pr.center(),
-                        Icon::Palette,
-                        if ph { accent() } else { text_muted() },
-                    );
-                }
-
-                // ================= Expanded layer (fades in while opening) =================
-                if ta > 0.001 {
-                    let mut p = ui.painter().clone();
-                    p.set_opacity(ta);
-
-                    // Brand header
-                    let logo = egui::Rect::from_min_size(
-                        egui::pos2(area.left() + pad, area.top() + 11.0),
-                        egui::vec2(28.0, 28.0),
-                    );
-                    p.rect_filled(logo, 9.0, mix(card(), accent(), 0.16));
-                    p.rect_stroke(
-                        logo,
-                        9.0,
-                        Stroke::new(1.0, mix(border(), accent(), 0.5)),
-                        egui::StrokeKind::Inside,
-                    );
-                    let lg = p.layout_no_wrap("DR".to_string(), font_semibold(10.5), accent());
-                    p.galley(
-                        egui::pos2(
-                            logo.center().x - lg.size().x * 0.5,
-                            logo.center().y - lg.size().y * 0.5,
-                        ),
-                        lg,
-                        accent(),
-                    );
-                    let g = p.layout_no_wrap(
-                        "DR1XXCode".to_string(),
-                        font_semibold(13.5),
-                        text_strong(),
-                    );
-                    p.galley(
-                        egui::pos2(logo.right() + 9.0, logo.top() + 0.5),
-                        g,
-                        text_strong(),
-                    );
-                    let gl = p.layout_no_wrap("LUMINA".to_string(), font_semibold(8.2), accent());
-                    p.galley(
-                        egui::pos2(logo.right() + 9.6, logo.top() + 17.5),
-                        gl,
-                        accent(),
-                    );
-                    if let Some((cr, chov)) = collapse {
-                        let ca = ((w - 184.0) / 22.0).clamp(0.0, 1.0);
-                        if ca > 0.001 {
-                            let mut cp = ui.painter().clone();
-                            cp.set_opacity(ta * ca);
-                            if chov {
-                                cp.rect_filled(cr, 7.0, hover_overlay());
-                            }
-                            paint_icon(
-                                &cp,
-                                cr.center(),
-                                Icon::PanelLeft,
-                                if chov { text_strong() } else { text_muted() },
-                            );
-                        }
-                    }
-
-                    // New chat button
-                    let nc = egui::Rect::from_min_size(
-                        egui::pos2(area.left() + pad, nc_y),
-                        egui::vec2((w - pad * 2.0).max(36.0), 36.0),
-                    );
-                    draw_new_chat_surface(&p, nc, nc_h);
-                    paint_icon(&p, egui::pos2(nc.left() + 17.0, nc.center().y), Icon::Plus, accent());
-                    let g = p.layout_no_wrap("Новый чат".to_string(), font_semibold(12.5), text_strong());
-                    p.galley(
-                        egui::pos2(nc.left() + 33.0, nc.center().y - g.size().y * 0.5),
-                        g,
-                        text_strong(),
-                    );
-
-                    // Navigation items
-                    for (idx, (page, label, icon)) in items.iter().enumerate() {
-                        let r = item_rects[idx];
-                        let active = self.nav_page == *page;
-                        let hov = item_hover[idx];
-                        if active {
-                            p.rect_filled(r, 9.0, mix(card(), accent(), 0.13));
-                            p.rect_filled(
-                                egui::Rect::from_min_size(
-                                    egui::pos2(r.left(), r.top() + 8.0),
-                                    egui::vec2(3.0, r.height() - 16.0),
-                                ),
-                                1.5,
-                                accent(),
-                            );
-                        } else if hov {
-                            p.rect_filled(r, 9.0, hover_overlay());
-                        }
-                        let icol = if active {
-                            accent()
-                        } else if hov {
-                            text_strong()
-                        } else {
-                            text_muted()
-                        };
-                        paint_icon(&p, egui::pos2(r.left() + 19.0, r.center().y), *icon, icol);
-                        let lcol = if active || hov { text_strong() } else { text_muted() };
-                        let g = p.layout_no_wrap(
-                            label.to_string(),
-                            if active {
-                                font_semibold(12.5)
-                            } else {
-                                FontId::proportional(12.5)
-                            },
-                            lcol,
-                        );
-                        p.galley(
-                            egui::pos2(r.left() + 36.0, r.center().y - g.size().y * 0.5),
-                            g,
-                            lcol,
-                        );
-                    }
-
-                    // ---- Chat history ----
-                    let hist_top = area.top() + 262.0;
-                    let g = p.layout_no_wrap("Чаты".to_string(), font_semibold(10.2), meta_gray());
-                    p.galley(egui::pos2(area.left() + pad + 6.0, hist_top), g, meta_gray());
-                    if !self.sessions.is_empty() {
-                        let gc = p.layout_no_wrap(
-                            self.sessions.len().to_string(),
-                            FontId::proportional(10.0),
-                            meta_gray(),
-                        );
-                        p.galley(
-                            egui::pos2(area.right() - pad - 6.0 - gc.size().x, hist_top + 0.5),
-                            gc,
-                            meta_gray(),
-                        );
-                    }
-                    let list_top = hist_top + 16.0;
-                    let list_h = (foot_top - 6.0 - list_top).max(60.0);
-                    ui.add_space((list_top - ui.cursor().top()).max(0.0));
-                    ui.scope(|ui| {
-                        ui.set_opacity(ta);
-                        egui::ScrollArea::vertical()
-                            .id_salt("drx_nav_chats")
-                            .max_height(list_h)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
-                                if self.sessions.is_empty() {
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(pad + 4.0);
-                                        ui.label(
-                                            RichText::new(if self.sessions_loaded {
-                                                "Пока нет чатов"
-                                            } else {
-                                                "Загрузка чатов…"
-                                            })
-                                            .size(11.5)
-                                            .color(text_faint()),
-                                        );
-                                    });
-                                }
-                                for s in &self.sessions {
-                                    let active =
-                                        self.current_sid.as_deref() == Some(s.id.as_str());
-                                    let (rect, resp) = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width(), 30.0),
-                                        Sense::click(),
-                                    );
-                                    let rr = egui::Rect::from_min_max(
-                                        egui::pos2(rect.left() + pad, rect.top()),
-                                        egui::pos2(rect.right() - pad, rect.bottom() - 2.0),
-                                    );
-                                    let q = ui.painter();
-                                    if active {
-                                        q.rect_filled(rr, 8.0, mix(card(), accent(), 0.11));
-                                    } else if resp.hovered() {
-                                        q.rect_filled(rr, 8.0, hover_overlay());
-                                    }
-                                    let dotc = match s.outcome.as_str() {
-                                        "failed" => danger(),
-                                        "succeeded" => success(),
-                                        _ => text_faint(),
-                                    };
-                                    q.circle_filled(
-                                        egui::pos2(rr.left() + 12.0, rr.center().y),
-                                        2.8,
-                                        if active { accent() } else { dotc },
-                                    );
-                                    let title = if s.title.trim().is_empty() {
-                                        "Без названия".to_string()
-                                    } else {
-                                        s.title.trim().to_string()
-                                    };
-                                    let mut job = egui::text::LayoutJob::simple_singleline(
-                                        title.clone(),
-                                        if active {
-                                            font_semibold(12.0)
-                                        } else {
-                                            FontId::proportional(12.0)
-                                        },
-                                        if active { text_strong() } else { text_muted() },
-                                    );
-                                    job.wrap = egui::text::TextWrapping::truncate_at_width(
-                                        (rr.width() - 24.0 - 36.0).max(30.0),
-                                    );
-                                    job.wrap.max_rows = 1;
-                                    let g = q.layout_job(job);
-                                    q.galley(
-                                        egui::pos2(
-                                            rr.left() + 22.0,
-                                            rr.center().y - g.size().y * 0.5,
-                                        ),
-                                        g,
-                                        text_strong(),
-                                    );
-                                    if let Some(date) = fmt_session_date(s.updated) {
-                                        q.text(
-                                            egui::pos2(rr.right() - 8.0, rr.center().y),
-                                            Align2::RIGHT_CENTER,
-                                            date,
-                                            FontId::proportional(9.6),
-                                            text_faint(),
-                                        );
-                                    }
-                                    if resp
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(title.clone())
-                                        .clicked()
-                                    {
-                                        act = Some(NavAct::Select(s.id.clone()));
-                                    }
-                                }
-                                ui.add_space(6.0);
-                            });
-                    });
-
-                    // ---- Footer: local profile, token counter, status ----
-                    p.line_segment(
-                        [
-                            egui::pos2(area.left() + pad, foot_top),
-                            egui::pos2(area.right() - pad, foot_top),
-                        ],
-                        Stroke::new(1.0, mix(page_bg(), border(), 0.55)),
-                    );
-
-                    // Profile card
-                    if profile_h && expanded {
-                        p.rect_filled(profile_rect, 10.0, hover_overlay());
-                    }
-                    let av_c = egui::pos2(profile_rect.left() + 16.0, profile_rect.center().y);
-                    p.circle_filled(av_c, 14.5, avatar_col);
-                    let ig = p.layout_no_wrap(initials.clone(), font_semibold(10.0), Color32::WHITE);
-                    p.galley(
-                        egui::pos2(av_c.x - ig.size().x * 0.5, av_c.y - ig.size().y * 0.5),
-                        ig,
-                        Color32::WHITE,
-                    );
-                    let name_max = (profile_rect.width() - 46.0).max(36.0);
-                    let mut njob = egui::text::LayoutJob::simple_singleline(
-                        user_name.clone(),
-                        font_semibold(12.5),
-                        text_strong(),
-                    );
-                    njob.wrap = egui::text::TextWrapping::truncate_at_width(name_max);
-                    njob.wrap.max_rows = 1;
-                    let ng = p.layout_job(njob);
-                    p.galley(
-                        egui::pos2(profile_rect.left() + 38.0, profile_rect.center().y - 15.0),
-                        ng,
-                        text_strong(),
-                    );
-                    p.text(
-                        egui::pos2(profile_rect.left() + 38.0, profile_rect.center().y + 3.0),
-                        Align2::LEFT_TOP,
-                        "Локальный профиль",
-                        FontId::proportional(10.0),
-                        text_faint(),
-                    );
-
-                    // Token counter card
-                    p.rect_filled(
-                        tokens_rect,
-                        12.0,
-                        if tokens_h && expanded {
-                            mix(card(), accent(), 0.08)
-                        } else {
-                            card()
-                        },
-                    );
-                    p.rect_stroke(
-                        tokens_rect,
-                        12.0,
-                        Stroke::new(
-                            1.0,
-                            if tokens_h && expanded {
-                                mix(border(), accent(), 0.45)
-                            } else {
-                                border()
-                            },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    p.text(
-                        egui::pos2(tokens_rect.left() + 12.0, tokens_rect.top() + 9.0),
-                        Align2::LEFT_TOP,
-                        "Потрачено токенов",
-                        FontId::proportional(10.2),
-                        text_muted(),
-                    );
-                    let total_txt = match &self.stats {
-                        Some(st) => fmt_tokens_total(st.total()),
-                        None => "—".to_string(),
-                    };
-                    p.text(
-                        egui::pos2(tokens_rect.left() + 12.0, tokens_rect.bottom() - 9.0),
-                        Align2::LEFT_BOTTOM,
-                        total_txt,
-                        font_semibold(17.0),
-                        text_strong(),
-                    );
-                    if w > 178.0 {
-                        p.circle_filled(
-                            egui::pos2(tokens_rect.right() - 20.0, tokens_rect.center().y + 4.0),
-                            14.0,
-                            alpha(accent(), 26),
-                        );
-                        paint_icon(
-                            &p,
-                            egui::pos2(tokens_rect.right() - 20.0, tokens_rect.center().y + 4.0),
-                            Icon::Chart,
-                            accent(),
-                        );
-                    }
-
-                    // Service status lines
-                    let edot = if self.engine_ok { success() } else { danger() };
-                    let sy1 = foot_top + 116.0;
-                    p.circle_filled(egui::pos2(area.left() + pad + 5.0, sy1), 3.0, edot);
-                    p.text(
-                        egui::pos2(area.left() + pad + 15.0, sy1),
-                        Align2::LEFT_CENTER,
-                        if self.engine_ok {
-                            "Движок на связи"
-                        } else {
-                            "Подключение к движку…"
-                        },
-                        FontId::proportional(10.6),
-                        text_muted(),
-                    );
-                    let wdot = if self.v2_status.connected {
-                        success()
-                    } else if self.v2_status.busy {
-                        warning()
-                    } else {
-                        text_faint()
-                    };
-                    let sy2 = foot_top + 133.0;
-                    p.circle_filled(egui::pos2(area.left() + pad + 5.0, sy2), 3.0, wdot);
-                    let wtxt = if self.v2_status.connected {
-                        format!(
-                            "WARP V2 · {}",
-                            self.v2_status
-                                .current
-                                .as_ref()
-                                .map(|c| short_ip(&c.ip))
-                                .unwrap_or_else(|| "—".to_string())
-                        )
-                    } else if self.v2_status.busy {
-                        "WARP V2 · смена IP…".to_string()
-                    } else {
-                        "WARP выключен".to_string()
-                    };
-                    p.text(
-                        egui::pos2(area.left() + pad + 15.0, sy2),
-                        Align2::LEFT_CENTER,
-                        wtxt,
-                        FontId::proportional(10.6),
-                        text_muted(),
-                    );
-                    if app_h {
-                        p.rect_filled(app_rect, 8.0, hover_overlay());
-                    }
-                    paint_icon(
-                        &p,
-                        egui::pos2(app_rect.left() + 12.0, app_rect.center().y),
-                        Icon::Palette,
-                        if app_h { accent() } else { text_muted() },
-                    );
-                    p.text(
-                        egui::pos2(app_rect.left() + 26.0, app_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        "Оформление",
-                        FontId::proportional(11.5),
-                        if app_h { text_strong() } else { text_muted() },
-                    );
-                    let tlabel_a = ((w - 190.0) / 22.0).clamp(0.0, 1.0);
-                    if tlabel_a > 0.001 {
-                        let mut tp = ui.painter().clone();
-                        tp.set_opacity(ta * tlabel_a);
-                        tp.text(
-                            egui::pos2(app_rect.right() - 8.0, app_rect.center().y),
-                            Align2::RIGHT_CENTER,
-                            active_theme_label(),
-                            FontId::proportional(10.0),
-                            meta_gray(),
-                        );
-                    }
-                }
-            });
-        match act {
-            Some(NavAct::Toggle) => {
-                self.nav_open = !self.nav_open;
-                self.play_sfx(crate::sound::Sfx::Toggle);
-            }
-            Some(NavAct::NewChat) => self.new_chat(),
-            Some(NavAct::Page(page)) => self.go_page(page),
-            Some(NavAct::Select(sid)) => {
-                let was_home = self.nav_page == NavPage::Home;
-                self.nav_page = NavPage::Home;
-                if !was_home {
-                    self.page_anim = 0.0;
-                }
-                self.welcome_anim = 0.0;
-                self.play_sfx(crate::sound::Sfx::Click);
-                self.send(Cmd::SelectSession(sid));
-            }
-            Some(NavAct::Appearance) => {
-                self.appearance_open = true;
-                self.warp_open = false;
-                self.star_pop = false;
-                self.about_pop = false;
-                self.star_chat_open = false;
-                self.sidebar_open = false;
-                self.play_sfx(crate::sound::Sfx::Open);
-            }
-            None => {}
-        }
+    fn dialog_open(&self) -> bool {
+        self.palette_open
+            || self.provider_open
+            || self.appearance_open
+            || self.star_pop
+            || self.about_pop
+            || self.model_menu_open
+            || self.star_chat_open
+            || self.warp_open
+            || self.sidebar_open
+            || self.variant_menu_open
     }
-
     /// Switch the LUMINA workspace page with an entrance transition.
     fn go_page(&mut self, page: NavPage) {
         if self.nav_page != page {
@@ -5269,7 +4337,7 @@ impl App {
 
     fn render_nav_page(&mut self, ui: &mut egui::Ui) {
         let e = ease_out_cubic(self.page_anim);
-        if self.prefs.motion && e < 1.0 {
+        if self.motion_enabled() && e < 1.0 {
             ui.add_space((1.0 - e) * 14.0);
             ui.set_opacity(0.25 + 0.75 * e);
         }
@@ -5281,199 +4349,10 @@ impl App {
         }
     }
 
-    fn render_agents_page(&mut self, ui: &mut egui::Ui) {
-        let mut start_chat = false;
-        let mut open_star = false;
-        egui::ScrollArea::vertical()
-            .id_salt("drx_page_agents")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let col_w = (ui.available_width() - 48.0).clamp(300.0, 860.0);
-                let x_off = ((ui.available_width() - col_w) * 0.5).max(0.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(x_off);
-                    ui.vertical(|ui| {
-                        ui.set_width(col_w);
-                        ui.spacing_mut().item_spacing.y = 8.0;
-                        ui.add_space(10.0);
-                        nav_page_header(
-                            ui,
-                            col_w,
-                            "Агенты",
-                            "Разные роли для разных задач: от быстрых правок кода до планирования архитектуры.",
-                        );
-                        ui.add_space(2.0);
-                        let cards: [(&str, &str, &str, Icon, bool); 4] = [
-                            (
-                                "Build",
-                                "Пишет код, запускает инструменты и команды, проверяет результат в проекте.",
-                                "Доступен",
-                                Icon::Bot,
-                                true,
-                            ),
-                            (
-                                "Plan",
-                                "Исследует проект и составляет пошаговый план изменений без правки файлов.",
-                                "В разработке",
-                                Icon::Sparkles,
-                                false,
-                            ),
-                            (
-                                "Orchestrator",
-                                "Координирует несколько агентов и собирает результаты в один ответ.",
-                                "В разработке",
-                                Icon::Grid,
-                                false,
-                            ),
-                            (
-                                "Reviewer",
-                                "Проверяет диффы, ищет риски и предлагает точечные улучшения.",
-                                "В разработке",
-                                Icon::Eye,
-                                false,
-                            ),
-                        ];
-                        for (name, desc, badge, icon, enabled) in cards {
-                            let (r, resp) = ui.allocate_exact_size(
-                                egui::vec2(col_w, 72.0),
-                                if enabled { Sense::click() } else { Sense::hover() },
-                            );
-                            let hov = enabled && resp.hovered();
-                            let p = ui.painter().clone();
-                            p.rect_filled(
-                                r,
-                                14.0,
-                                if hov { mix(card(), accent(), 0.07) } else { card() },
-                            );
-                            p.rect_stroke(
-                                r,
-                                14.0,
-                                Stroke::new(
-                                    1.0,
-                                    if hov {
-                                        mix(border(), accent(), 0.55)
-                                    } else {
-                                        border()
-                                    },
-                                ),
-                                egui::StrokeKind::Inside,
-                            );
-                            let ib = egui::Rect::from_center_size(
-                                egui::pos2(r.left() + 34.0, r.center().y),
-                                egui::vec2(38.0, 38.0),
-                            );
-                            p.rect_filled(
-                                ib,
-                                11.0,
-                                mix(card2(), accent(), if enabled { 0.16 } else { 0.04 }),
-                            );
-                            paint_icon(
-                                &p,
-                                ib.center(),
-                                icon,
-                                if enabled { accent() } else { text_faint() },
-                            );
-                            let tx = ib.right() + 14.0;
-                            p.text(
-                                egui::pos2(tx, r.top() + 12.0),
-                                Align2::LEFT_TOP,
-                                name,
-                                font_semibold(13.5),
-                                if enabled { text_strong() } else { text_muted() },
-                            );
-                            let g = p.layout(
-                                desc.to_string(),
-                                FontId::proportional(11.5),
-                                text_muted(),
-                                (r.right() - 130.0 - tx).max(120.0),
-                            );
-                            p.galley(egui::pos2(tx, r.top() + 33.0), g, text_muted());
-                            let bw = 96.0;
-                            let br = egui::Rect::from_min_size(
-                                egui::pos2(r.right() - 14.0 - bw, r.center().y - 11.0),
-                                egui::vec2(bw, 22.0),
-                            );
-                            let (bfill, bcol) = if enabled {
-                                (mix(card2(), accent(), 0.16), accent())
-                            } else {
-                                (card2(), meta_gray())
-                            };
-                            p.rect_filled(br, 11.0, bfill);
-                            let bg = p.layout_no_wrap(badge.to_string(), font_semibold(9.4), bcol);
-                            p.galley(
-                                egui::pos2(
-                                    br.center().x - bg.size().x * 0.5,
-                                    br.center().y - bg.size().y * 0.5,
-                                ),
-                                bg,
-                                bcol,
-                            );
-                            if enabled
-                                && resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Начать новый чат в режиме Build")
-                                    .clicked()
-                            {
-                                start_chat = true;
-                            }
-                        }
-                        // Star integration hint card
-                        let (r, resp) = ui.allocate_exact_size(egui::vec2(col_w, 56.0), Sense::click());
-                        let p = ui.painter().clone();
-                        p.rect_filled(r, 14.0, mix(card(), accent(), 0.05));
-                        p.rect_stroke(
-                            r,
-                            14.0,
-                            Stroke::new(1.0, mix(border(), accent(), 0.25)),
-                            egui::StrokeKind::Inside,
-                        );
-                        paint_icon(
-                            &p,
-                            egui::pos2(r.left() + 28.0, r.center().y),
-                            Icon::Star,
-                            accent(),
-                        );
-                        p.text(
-                            egui::pos2(r.left() + 48.0, r.top() + 9.0),
-                            Align2::LEFT_TOP,
-                            "Звёздочка-компаньон",
-                            font_semibold(12.5),
-                            text_strong(),
-                        );
-                        p.text(
-                            egui::pos2(r.left() + 48.0, r.top() + 29.0),
-                            Align2::LEFT_TOP,
-                            "Реагирует на события агентов, комментирует результат и поднимает настроение.",
-                            FontId::proportional(11.2),
-                            text_muted(),
-                        );
-                        if resp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Открыть настройки звёздочки")
-                            .clicked()
-                        {
-                            open_star = true;
-                        }
-                        ui.add_space(8.0);
-                    });
-                });
-            });
-        if start_chat {
-            self.new_chat();
-        }
-        if open_star {
-            self.star_pop = true;
-            self.play_sfx(crate::sound::Sfx::Open);
-        }
-    }
 
     fn render_usage_page(&mut self, ui: &mut egui::Ui) {
         let mut open_ctx = false;
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+        let mut open_session = None;
         egui::ScrollArea::vertical()
             .id_salt("drx_page_usage")
             .auto_shrink([false, false])
@@ -5491,7 +4370,7 @@ impl App {
                             ui,
                             col_w,
                             "Статистика",
-                            "Сводка по чатам, активности за неделю и заполнению контекста текущего диалога.",
+                            "Использование моделей и активность чатов",
                         );
                         ui.add_space(2.0);
 
@@ -5523,63 +4402,17 @@ impl App {
                             .as_ref()
                             .map(|s| s.sessions.max(total as u64))
                             .unwrap_or(total as u64);
-                        let tokens_txt = stats
-                            .as_ref()
-                            .map(|s| fmt_tokens_total(s.total()))
-                            .unwrap_or_else(|| "—".to_string());
-                        let gap = 10.0;
-                        let tw = ((col_w - gap * 3.0) / 4.0).floor();
-                        let tokens_label = if tw < 150.0 { "Токены" } else { "Потрачено токенов" };
-                        let tiles: [(&str, String, Icon, Color32); 4] = [
-                            ("Чаты", sessions_n.to_string(), Icon::Chat, accent()),
-                            ("Успешные", ok_n.to_string(), Icon::Home, success()),
-                            ("С ошибками", fail_n.to_string(), Icon::Close, danger()),
-                            (tokens_label, tokens_txt, Icon::Chart, accent()),
-                        ];
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for (label, value, icon, col) in &tiles {
-                                let (r, _) = ui.allocate_exact_size(
-                                    egui::vec2(tw, 78.0),
-                                    Sense::hover(),
-                                );
-                                let p = ui.painter().clone();
-                                p.rect_filled(r, 14.0, card());
-                                p.rect_stroke(
-                                    r,
-                                    14.0,
-                                    Stroke::new(1.0, border()),
-                                    egui::StrokeKind::Inside,
-                                );
-                                p.circle_filled(
-                                    egui::pos2(r.left() + 18.0, r.top() + 19.0),
-                                    9.0,
-                                    alpha(*col, 26),
-                                );
-                                paint_icon(
-                                    &p,
-                                    egui::pos2(r.left() + 18.0, r.top() + 19.0),
-                                    *icon,
-                                    *col,
-                                );
-                                p.text(
-                                    egui::pos2(r.left() + 33.0, r.top() + 19.0),
-                                    Align2::LEFT_CENTER,
-                                    *label,
-                                    FontId::proportional(10.6),
-                                    text_muted(),
-                                );
-                                let vlen = value.chars().count();
-                                let vsize = if vlen > 9 { 15.5 } else { 19.0 };
-                                p.text(
-                                    egui::pos2(r.left() + 18.0, r.top() + 40.0),
-                                    Align2::LEFT_TOP,
-                                    value.clone(),
-                                    font_semibold(vsize),
-                                    text_strong(),
-                                );
-                            }
-                        });
+
+                        let steps = stats.as_ref().map(|st|fmt_group(st.steps)).unwrap_or_else(||"—".into());
+                        let metrics=[("Чаты", sessions_n.to_string()),("Завершены",ok_n.to_string()),("С ошибками",fail_n.to_string()),("Шаги",steps)];
+                        let (r,_) = ui.allocate_exact_size(egui::vec2(col_w,72.),Sense::hover());
+                        let p=ui.painter();
+                        for (i,(label,value)) in metrics.iter().enumerate() {
+                            let x=r.left()+i as f32*col_w*0.25;
+                            if i!=0 {p.vline(x,r.top()+8. ..=r.bottom()-8.,Stroke::new(1.,border()));}
+                            p.text(egui::pos2(x+16.,r.top()+4.),Align2::LEFT_TOP,*label,FontId::proportional(12.),text_faint());
+                            p.text(egui::pos2(x+16.,r.top()+26.),Align2::LEFT_TOP,value,font_semibold(22.),text_strong());
+                        }
 
                         // ---- Token breakdown (real engine stats) ----
                         {
@@ -5604,7 +4437,7 @@ impl App {
                                     egui::pos2(r.right() - 18.0, r.top() + 18.0),
                                     Align2::RIGHT_TOP,
                                     format!(
-                                        "{} шагов · {} дн. активности",
+                                        "Шаги: {}   ·   Дни активности: {}",
                                         fmt_group(st.steps),
                                         fmt_group(st.active_days)
                                     ),
@@ -5629,8 +4462,8 @@ impl App {
                                 p.text(
                                     egui::pos2(r.left() + 18.0, r.bottom() - 18.0),
                                     Align2::LEFT_BOTTOM,
-                                    format!("{} токенов точно", fmt_group(st.total())),
-                                    FontId::proportional(10.0),
+                                    format!("Всего: {}", fmt_group(st.total())),
+                                    FontId::monospace(11.5),
                                     text_faint(),
                                 );
                                 // Category breakdown on the right
@@ -5731,38 +4564,28 @@ impl App {
                             p.text(
                                 egui::pos2(r.left() + 16.0, r.top() + 14.0),
                                 Align2::LEFT_TOP,
-                                "Активность за 7 дней",
+                                "Обновления чатов за неделю",
                                 font_semibold(12.5),
                                 text_strong(),
                             );
-                            p.text(
-                                egui::pos2(r.right() - 16.0, r.top() + 15.0),
-                                Align2::RIGHT_TOP,
-                                format!("{} чатов", total),
-                                FontId::proportional(10.5),
-                                meta_gray(),
-                            );
-                            let day_ms = 86_400_000_u64;
-                            let today = now_ms / day_ms;
+                            let today = chrono::Local::now().date_naive();
                             let mut counts = [0_u32; 7];
-                            for s in &self.sessions {
-                                if s.updated == 0 {
-                                    continue;
-                                }
-                                let d = s.updated / day_ms;
-                                if d <= today && today - d < 7 {
-                                    counts[(6 - (today - d)) as usize] += 1;
+                            for session in &self.sessions {
+                                if let Some(t)=chrono::DateTime::from_timestamp_millis(session.updated as i64) {
+                                    let age=(today-t.with_timezone(&chrono::Local).date_naive()).num_days();
+                                    if (0..7).contains(&age) {counts[6-age as usize]+=1;}
                                 }
                             }
+                            p.text(egui::pos2(r.right()-16.,r.top()+14.),Align2::RIGHT_TOP,plural_ru(counts.iter().sum::<u32>() as usize,"чат","чата","чатов"),FontId::proportional(11.),text_faint());
                             let max_c = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
                             let names = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
                             let base_y = r.bottom() - 30.0;
-                            let chart_top = r.top() + 46.0;
+                            let chart_top = r.top()+56.;
+                            for k in [0.,0.5] {p.hline(r.left()+16. ..=r.right()-16.,chart_top+k*(base_y-chart_top),Stroke::new(1.,mix(card(),text_strong(),0.06)));}
                             let slot = (r.width() - 32.0) / 7.0;
                             for (i, c) in counts.iter().enumerate() {
-                                // Real weekday for each of the last 7 days (1970-01-01 = Thu).
-                                let day = (today + i as u64).saturating_sub(6);
-                                let wd = ((day + 3) % 7) as usize;
+                                use chrono::Datelike;
+                                let wd=(today.weekday().num_days_from_monday() as usize+i+1)%7;
                                 let bx = r.left() + 16.0 + slot * i as f32 + slot * 0.5;
                                 let bh = ((base_y - chart_top) * (*c as f32 / max_c)).max(if *c > 0 { 4.0 } else { 2.0 });
                                 let br = egui::Rect::from_min_max(
@@ -5778,7 +4601,7 @@ impl App {
                                     } else if is_today {
                                         accent()
                                     } else {
-                                        mix(card2(), accent(), 0.45)
+                                        mix(card2(), text_muted(), 0.32)
                                     },
                                 );
                                 p.text(
@@ -5854,13 +4677,8 @@ impl App {
                                         accent(),
                                     );
                                 }
-                                p.text(
-                                    egui::pos2(r.left() + 16.0, r.top() + 86.0),
-                                    Align2::LEFT_TOP,
-                                    format!("Модель: {}", c.model_label),
-                                    FontId::proportional(10.8),
-                                    text_muted(),
-                                );
+                                let bounds=egui::Rect::from_min_size(r.min+egui::vec2(16.,84.),egui::vec2(r.width()-32.,18.));
+                                workspace::line(&p,bounds,&format!("Модель: {}",c.model_label),FontId::proportional(11.),text_muted());
                                 let mut top: Vec<(&Bucket, u64)> = c
                                     .buckets
                                     .iter()
@@ -5970,7 +4788,9 @@ impl App {
                             );
                         }
                         for s in &recent {
-                            let (r, resp) = ui.allocate_exact_size(egui::vec2(col_w, 38.0), Sense::hover());
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(col_w, 38.0), Sense::click());
+                            let resp=resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.clicked(){open_session=Some(s.id.clone());}
                             let p = ui.painter().clone();
                             p.rect_filled(r, 10.0, if resp.hovered() { card() } else { mix(bg(), card(), 0.5) });
                             let dotc = match s.outcome.as_str() {
@@ -6007,6 +4827,10 @@ impl App {
                     });
                 });
             });
+        if let Some(sid) = open_session {
+            self.go_page(NavPage::Home);
+            self.send(Cmd::SelectSession(sid));
+        }
         if open_ctx {
             if self.nav_page != NavPage::Home {
                 self.nav_page = NavPage::Home;
@@ -6020,181 +4844,6 @@ impl App {
         }
     }
 
-    fn render_skills_page(&mut self, ui: &mut egui::Ui) {
-        let mut open_ctx = false;
-        let mut open_star = false;
-        let mut open_app = false;
-        let mut open_warp = false;
-        egui::ScrollArea::vertical()
-            .id_salt("drx_page_skills")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let col_w = (ui.available_width() - 48.0).clamp(300.0, 860.0);
-                let x_off = ((ui.available_width() - col_w) * 0.5).max(0.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    ui.add_space(x_off);
-                    ui.vertical(|ui| {
-                        ui.set_width(col_w);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.add_space(18.0);
-                        nav_page_header(
-                            ui,
-                            col_w,
-                            "Навыки",
-                            "Всё, что уже встроено в DR1XXCode. Нажмите на карточку, чтобы открыть раздел.",
-                        );
-                        ui.add_space(6.0);
-                        let skills: [(&str, &str, &str, Icon); 6] = [
-                            (
-                                "Чат и код",
-                                "Markdown, таблицы, блоки кода, подсветка действий инструментов и сводки команд.",
-                                "В чате",
-                                Icon::Chat,
-                            ),
-                            (
-                                "Контекст",
-                                "Разбор токенов по категориям, график роста, леджер и процент кеша.",
-                                "Панель справа",
-                                Icon::Chart,
-                            ),
-                            (
-                                "WARP Direct V2",
-                                "Свежий IP, проверка, авто-ротация и журнал использованных адресов.",
-                                "Usage Shield",
-                                Icon::Refresh,
-                            ),
-                            (
-                                "Звёздочка-компаньон",
-                                "Кристальный питомец: эмоции, реплики, характер и реакция на события.",
-                                "Питомец",
-                                Icon::Star,
-                            ),
-                            (
-                                "Звуки LUMINA",
-                                "Шесть синтезированных наборов: Кристалл, Бархат, Пузырьки, Цифровой, Механика, Аркада.",
-                                "Звуковая сцена",
-                                Icon::Sparkles,
-                            ),
-                            (
-                                "Темы LUMINA",
-                                "19 палитр: 15 тёмных, включая Carbon Mint, Cherry, Forest, Amethyst, Sunset и OLED, и 4 светлых — Porcelain, Sakura, Arctic, Moonlight.",
-                                "Оформление",
-                                Icon::Palette,
-                            ),
-                        ];
-                        let gap = 12.0;
-                        let cw = ((col_w - gap) * 0.5).floor();
-                        for row in 0..3 {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                for col in 0..2 {
-                                    let idx = row * 2 + col;
-                                    let (title, desc, badge, icon) = skills[idx];
-                                    let (r, resp) = ui.allocate_exact_size(
-                                        egui::vec2(cw, 116.0),
-                                        Sense::click(),
-                                    );
-                                    let hov = resp.hovered();
-                                    let p = ui.painter().clone();
-                                    p.rect_filled(
-                                        r,
-                                        14.0,
-                                        if hov { mix(card(), accent(), 0.08) } else { card() },
-                                    );
-                                    p.rect_stroke(
-                                        r,
-                                        14.0,
-                                        Stroke::new(
-                                            1.0,
-                                            if hov {
-                                                mix(border(), accent(), 0.55)
-                                            } else {
-                                                border()
-                                            },
-                                        ),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    let ib = egui::Rect::from_min_size(
-                                        egui::pos2(r.left() + 14.0, r.top() + 14.0),
-                                        egui::vec2(30.0, 30.0),
-                                    );
-                                    p.rect_filled(
-                                        ib,
-                                        9.0,
-                                        mix(card2(), accent(), if hov { 0.2 } else { 0.12 }),
-                                    );
-                                    paint_icon(
-                                        &p,
-                                        ib.center(),
-                                        icon,
-                                        if hov { accent() } else { text_muted() },
-                                    );
-                                    p.text(
-                                        egui::pos2(ib.right() + 10.0, r.top() + 20.0),
-                                        Align2::LEFT_CENTER,
-                                        title,
-                                        font_semibold(13.0),
-                                        text_strong(),
-                                    );
-                                    p.text(
-                                        egui::pos2(r.right() - 14.0, r.top() + 20.0),
-                                        Align2::RIGHT_CENTER,
-                                        badge,
-                                        FontId::proportional(9.8),
-                                        meta_gray(),
-                                    );
-                                    let g = p.layout(
-                                        desc.to_string(),
-                                        FontId::proportional(11.3),
-                                        text_muted(),
-                                        cw - 28.0,
-                                    );
-                                    p.galley(egui::pos2(r.left() + 14.0, r.top() + 54.0), g, text_muted());
-                                    if resp
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .clicked()
-                                    {
-                                        match idx {
-                                            1 => open_ctx = true,
-                                            2 => open_warp = true,
-                                            3 | 4 => open_star = true,
-                                            5 => open_app = true,
-                                            _ => {}
-                                        }
-                                    }
-                                }
-                            });
-                            ui.add_space(gap);
-                        }
-                        ui.add_space(6.0);
-                    });
-                });
-            });
-        if open_ctx {
-            if self.nav_page != NavPage::Home {
-                self.nav_page = NavPage::Home;
-                self.page_anim = 0.0;
-                self.welcome_anim = 0.0;
-            }
-            if !self.context_open {
-                self.toggle_context();
-            }
-            self.play_sfx(crate::sound::Sfx::Open);
-        }
-        if open_warp {
-            self.warp_open = true;
-            self.play_sfx(crate::sound::Sfx::Open);
-        }
-        if open_star {
-            self.star_pop = true;
-            self.play_sfx(crate::sound::Sfx::Open);
-        }
-        if open_app {
-            self.appearance_open = true;
-            self.play_sfx(crate::sound::Sfx::Open);
-        }
-    }
 
     // -----------------------------------------------------------------------
     // Rune top tab strip
@@ -6204,308 +4853,223 @@ impl App {
         egui::Panel::top("drx_topbar")
             .exact_size(44.0)
             .resizable(false)
-            .frame(egui::Frame::NONE.fill(page_bg()))
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.fill(bg()))
             .show(ui, |ui| {
                 // Use the panel's own rect: with the LUMINA left sidebar the
                 // top bar starts after it, not at the window origin.
                 let bar = ui.max_rect();
-                let bg_resp = ui.interact(
-                    bar,
-                    ui.id().with("drx_topbar_drag"),
-                    Sense::click_and_drag(),
-                );
+                let bg_resp = ui.interact(bar, ui.id().with("drx_topbar_drag"), Sense::click_and_drag());
                 if bg_resp.drag_started() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 if bg_resp.double_clicked() {
                     let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
                 }
                 let cy = bar.center().y;
-
-                // ---------- Left icon cluster ----------
-                let menu_rect = egui::Rect::from_min_size(
-                    egui::pos2(bar.left() + 18.0, cy - 14.0),
-                    egui::vec2(28.0, 28.0),
-                );
-                let r_menu = ui.interact(menu_rect, ui.id().with("top_menu"), Sense::click());
-                if r_menu.hovered() || self.nav_open {
-                    ui.painter().rect_filled(
-                        menu_rect,
-                        7,
-                        if self.nav_open { tab_active_bg() } else { hover_overlay() },
-                    );
-                }
-                paint_icon(
-                    ui.painter(),
-                    menu_rect.center(),
-                    Icon::Menu,
-                    if self.nav_open { text_strong() } else { text_muted() },
-                );
-                if r_menu
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Панель навигации")
-                    .clicked()
-                {
-                    self.nav_open = !self.nav_open;
-                    self.play_sfx(crate::sound::Sfx::Toggle);
-                    self.warp_open = false;
-                    self.model_menu_open = false;
-                    self.variant_menu_open = false;
-                    self.star_pop = false;
-                    self.about_pop = false;
-                }
-                for (i, (icon, tip)) in [
-                    (Icon::GridPlus, "Список чатов и проектов"),
-                    (Icon::Search, "Командная палитра · Ctrl+K"),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let rect = egui::Rect::from_min_size(
-                        egui::pos2(bar.left() + 56.0 + i as f32 * 38.0, cy - 14.0),
-                        egui::vec2(36.0, 28.0),
-                    );
-                    let r = ui.interact(rect, ui.id().with(("top_left_btn", i)), Sense::click());
-                    if r.hovered() {
-                        ui.painter().rect_filled(rect, 7, hover_overlay());
-                    }
-                    paint_icon(ui.painter(), rect.center(), icon, text_muted());
-                    if r.on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(tip)
-                        .clicked()
-                    {
-                        if icon == Icon::Search {
-                            self.toggle_palette();
-                        } else {
-                            self.sidebar_open = true;
-                            self.focus_search = false;
-                            self.warp_open = false;
-                            self.model_menu_open = false;
-                            self.variant_menu_open = false;
-                            self.star_chat_open = false;
-                            self.star_pop = false;
-                            self.about_pop = false;
-                            self.play_sfx(crate::sound::Sfx::Open);
-                            self.send(Cmd::Refresh);
-                        }
-                    }
-                }
 
                 // ---------- Right cluster ----------
                 let right = bar.right();
                 let ctrl_w = 46.0 * 3.0;
-                let win_close = egui::Rect::from_min_size(
-                    egui::pos2(right - 46.0, bar.top()),
-                    egui::vec2(46.0, 44.0),
-                );
-                let win_max = egui::Rect::from_min_size(
-                    egui::pos2(right - 92.0, bar.top()),
-                    egui::vec2(46.0, 44.0),
-                );
-                let win_min = egui::Rect::from_min_size(
-                    egui::pos2(right - 138.0, bar.top()),
-                    egui::vec2(46.0, 44.0),
-                );
-                // Quiet chrome: the tabs run straight into "+" and the window
-                // controls; no decorative account pills compete with titles.
-                let plus_rect = egui::Rect::from_min_size(
-                    egui::pos2(right - ctrl_w - 14.0 - 28.0, cy - 14.0),
-                    egui::vec2(28.0, 28.0),
-                );
-                let tabs_left = bar.left() + 134.0;
-                let tabs_right = (plus_rect.left() - 10.0).max(tabs_left + 50.0);
-
-                // ---------- Session tabs ----------
-                let mut vis = self.tabs.clone();
-                if let Some(cur) = &self.current_sid {
-                    if !vis.contains(cur) {
-                        vis.push(cur.clone());
+                let win_close =
+                    egui::Rect::from_min_size(egui::pos2(right - 46.0, bar.top()), egui::vec2(46.0, 44.0));
+                let win_max =
+                    egui::Rect::from_min_size(egui::pos2(right - 92.0, bar.top()), egui::vec2(46.0, 44.0));
+                let win_min =
+                    egui::Rect::from_min_size(egui::pos2(right - 138.0, bar.top()), egui::vec2(46.0, 44.0));
+                if self.work.tabs && !self.work.focus && self.nav_page == NavPage::Home {
+                    if workspace::toolbar_search(ui, bar) {
+                        self.toggle_palette();
                     }
-                }
-                if vis.is_empty() {
-                    vis = self
-                        .sessions
-                        .iter()
-                        .take(6)
-                        .map(|s| s.id.clone())
-                        .collect();
-                }
-                let mut max_n = (((tabs_right - tabs_left + 6.0) / 68.0).floor() as usize).clamp(1, 10);
-                // LUMINA: with the left sidebar open keep at least ~122 px per
-                // tab so titles stay readable instead of turning into "Бе…".
-                let readable_n = (((tabs_right - tabs_left + 6.0) / 128.0).floor() as usize).max(1);
-                max_n = max_n.min(readable_n);
-                if vis.len() > max_n {
-                    let start = vis.len() - max_n;
-                    vis = vis[start..].to_vec();
+                    let ring = egui::Rect::from_center_size(
+                        egui::pos2(right - ctrl_w - 88., cy),
+                        egui::vec2(72., 30.),
+                    );
+                    self.context_ring(ui, ring);
+                    if workspace::toolbar_focus(ui, bar) {
+                        self.toggle_focus();
+                    }
+                    let plus_rect = egui::Rect::from_min_size(
+                        egui::pos2(right - ctrl_w - 132.0 - 28.0, cy - 132.0),
+                        egui::vec2(28.0, 28.0),
+                    );
+                    let tabs_left = bar.left() + 52.0;
+                    let tabs_right = (plus_rect.left() - 10.0).max(tabs_left + 50.0);
+
+                    // ---------- Session tabs ----------
+                    let mut vis = self.tabs.clone();
                     if let Some(cur) = &self.current_sid {
                         if !vis.contains(cur) {
-                            vis.pop();
                             vis.push(cur.clone());
                         }
                     }
-                }
-                let n = vis.len().max(1) as f32;
-                let gap = 6.0_f32;
-                let tab_w = ((tabs_right - tabs_left - (n - 1.0) * gap) / n).clamp(64.0, 181.0);
-                let mut select: Option<String> = None;
-                let mut close_tab: Option<String> = None;
-                let now_t = ui.input(|i| i.time) as f32;
-                let project_initial = self
-                    .project_label()
-                    .chars()
-                    .next()
-                    .map(|c| c.to_uppercase().to_string())
-                    .unwrap_or_else(|| "D".to_string());
-                let mut x = tabs_left;
-                for (ti, sid) in vis.iter().enumerate() {
-                    let active = self.current_sid.as_deref() == Some(sid.as_str());
-                    let title = self
-                        .sessions
-                        .iter()
-                        .find(|s| &s.id == sid)
-                        .map(|s| {
-                            if s.title.trim().is_empty() {
-                                "Без названия".to_string()
-                            } else {
-                                s.title.trim().to_string()
+                    if vis.is_empty() {
+                        vis = self.sessions.iter().take(6).map(|s| s.id.clone()).collect();
+                    }
+                    let mut max_n = (((tabs_right - tabs_left + 6.0) / 68.0).floor() as usize).clamp(1, 10);
+                    // LUMINA: with the left sidebar open keep at least ~122 px per
+                    // tab so titles stay readable instead of turning into "Бе…".
+                    let readable_n = (((tabs_right - tabs_left + 6.0) / 128.0).floor() as usize).max(1);
+                    max_n = max_n.min(readable_n);
+                    if vis.len() > max_n {
+                        let start = vis.len() - max_n;
+                        vis = vis[start..].to_vec();
+                        if let Some(cur) = &self.current_sid {
+                            if !vis.contains(cur) {
+                                vis.pop();
+                                vis.push(cur.clone());
                             }
-                        })
-                        .unwrap_or_else(|| "Новый чат".to_string());
-                    let rect = egui::Rect::from_min_size(
-                        egui::pos2(x, cy - 14.0),
-                        egui::vec2(tab_w, 28.0),
-                    );
-                    let resp = ui.interact(rect, ui.id().with(("tab", sid.as_str())), Sense::click());
-                    let close_rect = egui::Rect::from_min_size(
-                        egui::pos2(rect.right() - 24.0, cy - 10.0),
-                        egui::vec2(20.0, 20.0),
-                    );
-                    let close_resp = ui.interact(
-                        close_rect,
-                        ui.id().with(("tab_close", sid.as_str())),
-                        Sense::click(),
-                    );
-                    let close_hover = close_resp.hovered();
-                    let p = ui.painter();
-                    if active {
-                        p.rect_filled(rect, 7, tab_active_bg());
-                    } else if resp.hovered() {
-                        p.rect_filled(rect, 7, hover_overlay());
-                    }
-                    if ti + 1 < vis.len() {
-                        let dx = rect.right() + gap * 0.5;
-                        p.line_segment(
-                            [egui::pos2(dx, cy - 7.0), egui::pos2(dx, cy + 7.0)],
-                            Stroke::new(1.0, alpha(border(), 150)),
-                        );
-                    }
-                    let br = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 6.0, cy - 8.0),
-                        egui::vec2(16.0, 16.0),
-                    );
-                    p.rect_filled(br, 4, badge_bg());
-                    p.text(
-                        br.center(),
-                        Align2::CENTER_CENTER,
-                        project_initial.clone(),
-                        font_semibold(11.0),
-                        Color32::WHITE,
-                    );
-                    let tcol = if active { text_strong() } else { text_faint() };
-                    let tfont = if active {
-                        font_semibold(13.0)
-                    } else {
-                        FontId::new(13.0, FontFamily::Proportional)
-                    };
-                    let mut job = egui::text::LayoutJob::simple_singleline(title, tfont, tcol);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(
-                        (rect.width() - 28.0 - 24.0).max(20.0),
-                    );
-                    job.wrap.max_rows = 1;
-                    let g = p.layout_job(job);
-                    p.galley(
-                        egui::pos2(rect.left() + 28.0, cy - g.size().y * 0.5),
-                        g,
-                        tcol,
-                    );
-                    if close_hover || (!active && resp.hovered()) {
-                        if close_hover {
-                            p.rect_filled(close_rect.shrink(1.0), 5, hover_overlay());
                         }
-                        paint_icon(
-                            p,
-                            close_rect.center(),
-                            Icon::Close,
-                            if close_hover { text_strong() } else { text_faint() },
+                    }
+                    let n = vis.len().max(1) as f32;
+                    let gap = 6.0_f32;
+                    let tab_w = ((tabs_right - tabs_left - (n - 1.0) * gap) / n).clamp(64.0, 181.0);
+                    let mut select: Option<String> = None;
+                    let mut close_tab: Option<String> = None;
+                    let now_t = ui.input(|i| i.time) as f32;
+                    let project_initial = self
+                        .project_label()
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "D".to_string());
+                    let mut x = tabs_left;
+                    for (ti, sid) in vis.iter().enumerate() {
+                        let active = self.current_sid.as_deref() == Some(sid.as_str());
+                        let title = self
+                            .sessions
+                            .iter()
+                            .find(|s| &s.id == sid)
+                            .map(|s| {
+                                if s.title.trim().is_empty() {
+                                    "Без названия".to_string()
+                                } else {
+                                    s.title.trim().to_string()
+                                }
+                            })
+                            .unwrap_or_else(|| "Новый чат".to_string());
+                        let rect = egui::Rect::from_min_size(egui::pos2(x, cy - 14.0), egui::vec2(tab_w, 28.0));
+                        let resp = ui.interact(rect, ui.id().with(("tab", sid.as_str())), Sense::click());
+                        let close_rect = egui::Rect::from_min_size(
+                            egui::pos2(rect.right() - 24.0, cy - 10.0),
+                            egui::vec2(20.0, 20.0),
                         );
-                    } else if active {
-                        let c = close_rect.center();
-                        for k in 0..4 {
-                            let a = -std::f32::consts::FRAC_PI_2
-                                + k as f32 * std::f32::consts::FRAC_PI_2;
-                            let phase = ((now_t * 1.5 + k as f32 * 0.25) % 1.0 + 1.0) % 1.0;
-                            let op = 0.28 + 0.72 * (1.0 - phase);
-                            let dotc = alpha(text_muted(), (op * 255.0) as u8);
-                            p.circle_filled(
-                                egui::pos2(c.x + 3.4 * a.cos(), c.y + 3.4 * a.sin()),
-                                1.25,
-                                dotc,
+                        let close_resp = ui.interact(
+                            close_rect,
+                            ui.id().with(("tab_close", sid.as_str())),
+                            Sense::click(),
+                        );
+                        let close_hover = close_resp.hovered();
+                        let p = ui.painter();
+                        if active {
+                            p.rect_filled(rect, 7, tab_active_bg());
+                        } else if resp.hovered() {
+                            p.rect_filled(rect, 7, hover_overlay());
+                        }
+                        if ti + 1 < vis.len() {
+                            let dx = rect.right() + gap * 0.5;
+                            p.line_segment(
+                                [egui::pos2(dx, cy - 7.0), egui::pos2(dx, cy + 7.0)],
+                                Stroke::new(1.0, alpha(border(), 150)),
                             );
                         }
+                        let br = egui::Rect::from_min_size(
+                            egui::pos2(rect.left() + 6.0, cy - 8.0),
+                            egui::vec2(16.0, 16.0),
+                        );
+                        p.rect_filled(br, 4, badge_bg());
+                        p.text(
+                            br.center(),
+                            Align2::CENTER_CENTER,
+                            project_initial.clone(),
+                            font_semibold(11.0),
+                            Color32::WHITE,
+                        );
+                        let tcol = if active { text_strong() } else { text_faint() };
+                        let tfont = if active {
+                            font_semibold(13.0)
+                        } else {
+                            FontId::new(13.0, FontFamily::Proportional)
+                        };
+                        let mut job = egui::text::LayoutJob::simple_singleline(title, tfont, tcol);
+                        job.wrap =
+                            egui::text::TextWrapping::truncate_at_width((rect.width() - 28.0 - 24.0).max(20.0));
+                        job.wrap.max_rows = 1;
+                        let g = p.layout_job(job);
+                        p.galley(egui::pos2(rect.left() + 28.0, cy - g.size().y * 0.5), g, tcol);
+                        if close_hover || (!active && resp.hovered()) {
+                            if close_hover {
+                                p.rect_filled(close_rect.shrink(1.0), 5, hover_overlay());
+                            }
+                            paint_icon(
+                                p,
+                                close_rect.center(),
+                                Icon::Close,
+                                if close_hover { text_strong() } else { text_faint() },
+                            );
+                        } else if active {
+                            let c = close_rect.center();
+                            for k in 0..4 {
+                                let a = -std::f32::consts::FRAC_PI_2 + k as f32 * std::f32::consts::FRAC_PI_2;
+                                let phase = ((now_t * 1.5 + k as f32 * 0.25) % 1.0 + 1.0) % 1.0;
+                                let op = 0.28 + 0.72 * (1.0 - phase);
+                                let dotc = alpha(text_muted(), (op * 255.0) as u8);
+                                p.circle_filled(
+                                    egui::pos2(c.x + 3.4 * a.cos(), c.y + 3.4 * a.sin()),
+                                    1.25,
+                                    dotc,
+                                );
+                            }
+                        }
+                        let middle = resp.middle_clicked();
+                        if close_resp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Закрыть вкладку")
+                            .clicked()
+                        {
+                            close_tab = Some(sid.clone());
+                        } else if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !active {
+                            select = Some(sid.clone());
+                        }
+                        if middle {
+                            close_tab = Some(sid.clone());
+                        }
+                        x += tab_w + gap;
                     }
-                    let middle = resp.middle_clicked();
-                    if close_resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Закрыть вкладку")
-                        .clicked()
-                    {
-                        close_tab = Some(sid.clone());
-                    } else if resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                        && !active
-                    {
-                        select = Some(sid.clone());
-                    }
-                    if middle {
-                        close_tab = Some(sid.clone());
-                    }
-                    x += tab_w + gap;
-                }
-                if let Some(sid) = close_tab {
-                    self.tabs.retain(|t| t != &sid);
-                    if self.current_sid.as_deref() == Some(sid.as_str()) {
-                        if let Some(next) = self.tabs.last().cloned() {
-                            self.send(Cmd::SelectSession(next));
+                    if let Some(sid) = close_tab {
+                        self.tabs.retain(|t| t != &sid);
+                        if self.current_sid.as_deref() == Some(sid.as_str()) {
+                            if let Some(next) = self.tabs.last().cloned() {
+                                self.send(Cmd::SelectSession(next));
+                            }
                         }
                     }
-                }
-                if let Some(sid) = select {
-                    if self.nav_page != NavPage::Home {
-                        self.nav_page = NavPage::Home;
-                        self.page_anim = 0.0;
+                    if let Some(sid) = select {
+                        if self.nav_page != NavPage::Home {
+                            self.nav_page = NavPage::Home;
+                            self.page_anim = 0.0;
+                        }
+                        self.welcome_anim = 0.0;
+                        self.play_sfx(crate::sound::Sfx::Click);
+                        self.send(Cmd::SelectSession(sid));
                     }
-                    self.welcome_anim = 0.0;
-                    self.play_sfx(crate::sound::Sfx::Click);
-                    self.send(Cmd::SelectSession(sid));
-                }
 
-                let r_plus = ui.interact(plus_rect, ui.id().with("top_plus"), Sense::click());
-                if r_plus.hovered() {
-                    ui.painter().rect_filled(plus_rect, 7, hover_overlay());
+                    let r_plus = ui.interact(plus_rect, ui.id().with("top_plus"), Sense::click());
+                    if r_plus.hovered() {
+                        ui.painter().rect_filled(plus_rect, 7, hover_overlay());
+                    }
+                    paint_icon(ui.painter(), plus_rect.center(), Icon::Plus, text_muted());
+                    if r_plus
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Новый чат")
+                        .clicked()
+                    {
+                        self.new_chat();
+                    }
+                } else {
+                    self.title_bar(ui, bar);
                 }
-                paint_icon(ui.painter(), plus_rect.center(), Icon::Plus, text_muted());
-                if r_plus
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Новый чат")
-                    .clicked()
-                {
-                    self.new_chat();
-                }
-
                 // ---------- Window controls ----------
                 ui.painter().line_segment(
                     [
@@ -6516,13 +5080,16 @@ impl App {
                 );
                 let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
                 if win_control_at(ui, win_min, WinBtn::Minimize) {
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
                 if win_control_at(
                     ui,
                     win_max,
-                    if maximized { WinBtn::Restore } else { WinBtn::Maximize },
+                    if maximized {
+                        WinBtn::Restore
+                    } else {
+                        WinBtn::Maximize
+                    },
                 ) {
                     ui.ctx()
                         .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
@@ -6533,9 +5100,6 @@ impl App {
             });
     }
 
-    // -----------------------------------------------------------------------
-    // Rune bottom WARP / proxy pill bar
-    // -----------------------------------------------------------------------
 
     fn save_v2_settings(&mut self) {
         self.settings = self.settings.clone().normalized();
@@ -6543,559 +5107,6 @@ impl App {
         self.send(Cmd::WarpV2SaveSettings(s));
     }
 
-    fn render_bottom_bar(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("drx_bottombar")
-            .exact_size(49.0)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(page_bg()))
-            .show(ui, |ui| {
-                // Same as the top bar: anchor the footer to the panel rect so
-                // the brand and pills sit inside the remaining width when the
-                // LUMINA sidebar is open.
-                let bar = ui.max_rect();
-                let p = ui.painter().clone();
-                p.line_segment(
-                    [
-                        egui::pos2(bar.left(), bar.top() + 0.5),
-                        egui::pos2(bar.right(), bar.top() + 0.5),
-                    ],
-                    Stroke::new(1.0, border()),
-                );
-                let cy = bar.center().y;
-                let left_x = bar.left() + 14.0;
-
-                let pill_bg = |rect: egui::Rect,
-                               fill: Color32,
-                               stroke: Color32,
-                               radius: f32,
-                               hovered: bool| {
-                    let (h_fill, h_stroke) = if is_light() {
-                        (mix(fill, text_strong(), 0.06), mix(stroke, text_strong(), 0.16))
-                    } else {
-                        (mix(fill, Color32::WHITE, 0.05), mix(stroke, Color32::WHITE, 0.10))
-                    };
-                    p.rect_filled(rect, radius, if hovered { h_fill } else { fill });
-                    p.rect_stroke(
-                        rect,
-                        radius,
-                        Stroke::new(1.0, if hovered { h_stroke } else { stroke }),
-                        egui::StrokeKind::Inside,
-                    );
-                };
-
-                // ---------- Brand: "DR" badge + DR1XXCode ----------
-                let brand_g = p.layout_no_wrap(
-                    "DR1XXCode".to_string(),
-                    font_semibold(12.5),
-                    text_strong(),
-                );
-                let brand_w = 24.0 + 8.0 + brand_g.size().x;
-                let brand_rect = egui::Rect::from_min_size(
-                    egui::pos2(left_x, cy - 16.0),
-                    egui::vec2(brand_w.max(80.0), 32.0),
-                );
-                let brand_resp =
-                    ui.interact(brand_rect, ui.id().with("footer_brand"), Sense::click());
-                if brand_resp.hovered() {
-                    p.rect_filled(brand_rect.expand2(egui::vec2(4.0, 0.0)), 9, hover_overlay());
-                }
-                let br = egui::Rect::from_min_size(egui::pos2(left_x, cy - 12.0), egui::vec2(24.0, 24.0));
-                p.rect_filled(br, 8, card());
-                p.rect_stroke(
-                    br,
-                    8,
-                    Stroke::new(1.0, mix(border(), border_strong(), 0.8)),
-                    egui::StrokeKind::Inside,
-                );
-                p.text(
-                    br.center(),
-                    Align2::CENTER_CENTER,
-                    "DR",
-                    font_semibold(9.5),
-                    accent(),
-                );
-                p.galley(
-                    egui::pos2(br.right() + 8.0, cy - brand_g.size().y * 0.5),
-                    brand_g.clone(),
-                    text_strong(),
-                );
-
-                // ---------- WARP state for the status group ----------
-                let v2_conn = self.v2_status.connected;
-                let old_conn = self.old_status.connected;
-                let v2_busy = self.v2_status.busy;
-                let old_busy = self.old_status.busy;
-                let (method, dot_col) = if v2_busy || old_busy {
-                    ("Меняю IP…".to_string(), warning())
-                } else if v2_conn {
-                    ("WARP V2".to_string(), success())
-                } else if old_conn {
-                    ("WARP Direct".to_string(), success())
-                } else {
-                    ("WARP выкл.".to_string(), text_faint())
-                };
-                let cur_ip = if v2_conn {
-                    self.v2_status.current.as_ref().map(|c| c.ip.clone())
-                } else if old_conn {
-                    self.old_status.current.as_ref().map(|c| c.ip.clone())
-                } else {
-                    None
-                };
-                let meta = if self.mask_ip {
-                    "IP скрыт".to_string()
-                } else if cur_ip.is_some() {
-                    short_ip(cur_ip.as_deref().unwrap_or(""))
-                } else {
-                    "нет IP".to_string()
-                };
-
-                // ---------- Measure pills ----------
-                let f_pill = font_semibold(11.5);
-                let f_small = FontId::new(10.5, FontFamily::Proportional);
-                let f_title = font_semibold(11.0);
-                // Quiet chrome: "about" and star chat are icon-only buttons,
-                // the companion settings pill keeps just its name.
-                let w_v2 = 30.0_f32;
-                let g_star = p.layout_no_wrap(
-                    "Звёздочка".to_string(),
-                    f_title.clone(),
-                    text_muted(),
-                );
-                let w_star = 12.0 + 16.0 + 6.0 + g_star.size().x + 12.0;
-                let w_chat = 30.0_f32;
-                let g_method = p.layout_no_wrap(method.clone(), f_pill.clone(), text_muted());
-                let g_meta = p.layout_no_wrap(meta.clone(), f_small.clone(), meta_gray());
-                let main_w = 10.0 + 7.0 + 6.0 + g_method.size().x + 8.0 + 1.0 + 8.0 + g_meta.size().x + 9.0;
-                let w_setup = main_w + 28.0 + 28.0;
-                let g_app = p.layout_no_wrap("Оформление".to_string(), f_pill.clone(), text_muted());
-                let g_theme = p.layout_no_wrap(active_theme_label().to_string(), f_small.clone(), meta_gray());
-                let w_app =
-                    10.0 + 7.0 + 6.0 + g_app.size().x + 6.0 + 1.0 + 6.0 + g_theme.size().x + 10.0;
-
-                // The update pill exists only when GitHub Releases reports a newer version.
-                let downloading = self.update_downloading.is_some();
-                let upd_text = match (&self.update_latest, self.update_downloading) {
-                    (Some(v), Some(pct)) => format!("Downloading v{v} · {pct}%"),
-                    (Some(v), None) => format!("Update to v{v}"),
-                    _ => String::new(),
-                };
-                let g_upd = p.layout_no_wrap(upd_text.clone(), f_title.clone(), accent());
-                let w_upd = if upd_text.is_empty() {
-                    0.0
-                } else {
-                    12.0 + 16.0 + 6.0 + g_upd.size().x + 12.0
-                };
-                let gap = 7.0_f32;
-                let avail = bar.width() - 28.0 - brand_w.max(80.0) - 14.0;
-                let upd_gap = if w_upd > 0.0 { gap } else { 0.0 };
-                let all_sum =
-                    w_v2 + w_star + w_chat + w_setup + w_app + w_upd + gap * 4.0 + upd_gap;
-                let (show_star, show_chat) = if all_sum <= avail {
-                    (true, true)
-                } else if all_sum - w_star - gap <= avail {
-                    (false, true)
-                } else {
-                    (false, false)
-                };
-
-                let mut open_warp = false;
-                let mut open_appearance = false;
-                let mut rotate = false;
-                let mut toggle_mask = false;
-                let mut xr = bar.right() - 14.0;
-
-                // ---------- Update pill (rightmost, only when a newer release exists) ----------
-                if w_upd > 0.0 {
-                    let upd_rect = egui::Rect::from_min_size(
-                        egui::pos2(xr - w_upd, cy - 16.0),
-                        egui::vec2(w_upd, 32.0),
-                    );
-                    let upd_resp =
-                        ui.interact(upd_rect, ui.id().with("ft_update"), Sense::click());
-                    pill_bg(
-                        upd_rect,
-                        card2(),
-                        mix(border(), accent(), 0.5),
-                        16.0,
-                        upd_resp.hovered(),
-                    );
-                    paint_icon(
-                        &p,
-                        egui::pos2(upd_rect.left() + 12.0 + 8.0, cy),
-                        if downloading { Icon::Refresh } else { Icon::Download },
-                        accent(),
-                    );
-                    p.galley(
-                        egui::pos2(
-                            upd_rect.left() + 12.0 + 16.0 + 6.0,
-                            cy - g_upd.size().y * 0.5,
-                        ),
-                        g_upd.clone(),
-                        accent(),
-                    );
-                    let resp = upd_resp
-                        .on_hover_cursor(if downloading {
-                            egui::CursorIcon::Progress
-                        } else {
-                            egui::CursorIcon::PointingHand
-                        })
-                        .on_hover_text(if downloading {
-                            "Скачиваю установщик обновления с GitHub Releases…"
-                        } else {
-                            "Скачать обновление с GitHub Releases и установить"
-                        });
-                    if resp.clicked() && !downloading {
-                        if let (Some(url), Some(ver)) =
-                            (self.update_url.clone(), self.update_latest.clone())
-                        {
-                            self.update_downloading = Some(0);
-                            self.update_error = None;
-                            self.send(Cmd::InstallUpdate {
-                                url,
-                                version: ver.clone(),
-                            });
-                            self.show_toast(format!(
-                                "Скачиваю DR1XXCode {ver} с GitHub Releases…"
-                            ));
-                        } else {
-                            let msg = "В релизе нет установщика для вашей ОС.".to_string();
-                            self.update_error = Some(msg.clone());
-                            self.show_toast(msg);
-                        }
-                    }
-                    xr = upd_rect.left() - gap;
-                }
-
-                // ---------- Appearance pill ----------
-                let app_rect = egui::Rect::from_min_size(
-                    egui::pos2(xr - w_app, cy - 15.0),
-                    egui::vec2(w_app, 30.0),
-                );
-                let app_resp = ui.interact(app_rect, ui.id().with("ft_appearance"), Sense::click());
-                pill_bg(app_rect, card(), border(), 9.0, app_resp.hovered());
-                let app_dot = egui::pos2(app_rect.left() + 10.0 + 3.5, cy);
-                p.circle_filled(app_dot, 5.0, alpha(accent(), 46));
-                p.circle_filled(app_dot, 3.5, accent());
-                let app_tx = app_rect.left() + 10.0 + 7.0 + 6.0;
-                p.galley(
-                    egui::pos2(app_tx, cy - g_app.size().y * 0.5),
-                    g_app.clone(),
-                    text_muted(),
-                );
-                let app_sep = app_tx + g_app.size().x + 6.0;
-                p.line_segment(
-                    [egui::pos2(app_sep, cy - 7.0), egui::pos2(app_sep, cy + 7.0)],
-                    Stroke::new(1.0, border()),
-                );
-                p.galley(
-                    egui::pos2(app_sep + 7.0, cy - g_theme.size().y * 0.5),
-                    g_theme.clone(),
-                    meta_gray(),
-                );
-                if app_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Внешний вид: темы и палитры")
-                    .clicked()
-                {
-                    open_appearance = true;
-                }
-                xr = app_rect.left() - gap;
-
-                // ---------- Shield status group: status | eye | rotate ----------
-                let setup_rect = egui::Rect::from_min_size(
-                    egui::pos2(xr - w_setup, cy - 15.0),
-                    egui::vec2(w_setup, 30.0),
-                );
-                let eye_rect = egui::Rect::from_min_size(
-                    egui::pos2(setup_rect.right() - 56.0, setup_rect.top() + 1.0),
-                    egui::vec2(28.0, 28.0),
-                );
-                let rot_rect = egui::Rect::from_min_size(
-                    egui::pos2(setup_rect.right() - 28.0, setup_rect.top() + 1.0),
-                    egui::vec2(28.0, 28.0),
-                );
-                let main_rect = egui::Rect::from_min_max(
-                    setup_rect.min,
-                    egui::pos2(eye_rect.left(), setup_rect.bottom()),
-                );
-                let main_resp = ui.interact(main_rect, ui.id().with("ft_warp_main"), Sense::click());
-                let eye_resp = ui.interact(eye_rect, ui.id().with("ft_warp_eye"), Sense::click());
-                let rot_resp = ui.interact(rot_rect, ui.id().with("ft_warp_rot"), Sense::click());
-                pill_bg(setup_rect, card(), border(), 9.0, false);
-                if main_resp.hovered() {
-                    p.rect_filled(setup_rect.shrink(1.0), 8.0, hover_overlay());
-                }
-                if eye_resp.hovered() {
-                    p.rect_filled(eye_rect, 8.0, hover_overlay());
-                }
-                if rot_resp.hovered() {
-                    p.rect_filled(rot_rect.shrink(1.0), 8.0, hover_overlay());
-                }
-                for sx in [eye_rect.left(), rot_rect.left()] {
-                    p.line_segment(
-                        [
-                            egui::pos2(sx, setup_rect.top() + 1.0),
-                            egui::pos2(sx, setup_rect.bottom() - 1.0),
-                        ],
-                        Stroke::new(1.0, border()),
-                    );
-                }
-                let dc = egui::pos2(setup_rect.left() + 10.0 + 3.5, cy);
-                p.circle_filled(dc, 5.0, alpha(dot_col, 46));
-                p.circle_filled(dc, 3.5, dot_col);
-                let mx = setup_rect.left() + 10.0 + 7.0 + 6.0;
-                p.galley(
-                    egui::pos2(mx, cy - g_method.size().y * 0.5),
-                    g_method.clone(),
-                    text_muted(),
-                );
-                let msep = mx + g_method.size().x + 8.0;
-                p.line_segment(
-                    [egui::pos2(msep, cy - 7.0), egui::pos2(msep, cy + 7.0)],
-                    Stroke::new(1.0, border()),
-                );
-                p.galley(
-                    egui::pos2(msep + 1.0 + 8.0, cy - g_meta.size().y * 0.5),
-                    g_meta.clone(),
-                    meta_gray(),
-                );
-                paint_icon(
-                    &p,
-                    eye_rect.center(),
-                    Icon::Eye,
-                    if eye_resp.hovered() { text_strong() } else { text_muted() },
-                );
-                paint_icon(
-                    &p,
-                    rot_rect.center(),
-                    Icon::Refresh,
-                    if rot_resp.hovered() { text_strong() } else { text_muted() },
-                );
-                if main_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Usage Shield & Auto-Reset — статус, щит и настройки WARP")
-                    .clicked()
-                {
-                    open_warp = true;
-                }
-                if eye_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text(if self.mask_ip {
-                        "Показать текущий IP"
-                    } else {
-                        "Скрыть IP"
-                    })
-                    .clicked()
-                {
-                    toggle_mask = true;
-                }
-                if rot_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Сменить IP (WARP Direct V2) — новый чистый IP и продолжение чата")
-                    .clicked()
-                {
-                    rotate = true;
-                }
-                xr = setup_rect.left() - gap;
-
-                // ---------- Chat pill: "Чат со звёздочкой" ----------
-                if show_chat {
-                    let chat_rect = egui::Rect::from_min_size(
-                        egui::pos2(xr - w_chat, cy - 14.0),
-                        egui::vec2(w_chat, 28.0),
-                    );
-                    let chat_resp =
-                        ui.interact(chat_rect, ui.id().with("ft_chat"), Sense::click());
-                    let active = self.star_chat_open;
-                    pill_bg(
-                        chat_rect,
-                        if active { mix(card(), accent(), 0.10) } else { card() },
-                        if active { mix(border(), accent(), 0.55) } else { border() },
-                        9.0,
-                        chat_resp.hovered(),
-                    );
-                    paint_icon(
-                        &p,
-                        chat_rect.center(),
-                        Icon::Chat,
-                        if active { accent() } else { text_muted() },
-                    );
-                    if chat_resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(if active {
-                            "Скрыть чат со звёздочкой"
-                        } else {
-                            "Поболтать со звёздочкой"
-                        })
-                        .clicked()
-                    {
-                        self.star_chat_open = !self.star_chat_open;
-                        if self.star_chat_open && self.star_chat_msgs.is_empty() {
-                            self.star_chat_msgs
-                                .push((false, star_greeting().to_string()));
-                        }
-                        self.play_sfx(if self.star_chat_open {
-                            crate::sound::Sfx::Open
-                        } else {
-                            crate::sound::Sfx::Close
-                        });
-                        self.star_pop = false;
-                        self.about_pop = false;
-                        self.sidebar_open = false;
-                    }
-                    xr = chat_rect.left() - gap;
-                }
-
-                // ---------- Star pill: "Звёздочка, звуки и анимация" ----------
-                if show_star {
-                    let star_rect = egui::Rect::from_min_size(
-                        egui::pos2(xr - w_star, cy - 16.0),
-                        egui::vec2(w_star, 32.0),
-                    );
-                    let star_resp =
-                        ui.interact(star_rect, ui.id().with("ft_star"), Sense::click());
-                    let star_any = self.prefs.star || self.prefs.sounds || self.prefs.motion;
-                    pill_bg(
-                        star_rect,
-                        if self.star_pop { mix(card2(), accent(), 0.10) } else { card2() },
-                        if self.star_pop {
-                            mix(border(), accent(), 0.55)
-                        } else {
-                            border()
-                        },
-                        16.0,
-                        star_resp.hovered(),
-                    );
-                    paint_icon(
-                        &p,
-                        egui::pos2(star_rect.left() + 12.0 + 8.0, cy),
-                        Icon::Star,
-                        if star_any { accent() } else { text_muted() },
-                    );
-                    p.galley(
-                        egui::pos2(
-                            star_rect.left() + 12.0 + 16.0 + 6.0,
-                            cy - g_star.size().y * 0.5,
-                        ),
-                        g_star.clone(),
-                        if self.star_pop { text_strong() } else { text_muted() },
-                    );
-                    if star_resp
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text("Звёздочка-компаньон: звуки и анимация")
-                        .clicked()
-                    {
-                        self.star_pop = !self.star_pop;
-                        self.about_pop = false;
-                        self.star_chat_open = false;
-                        self.play_sfx(if self.star_pop {
-                            crate::sound::Sfx::Open
-                        } else {
-                            crate::sound::Sfx::Close
-                        });
-                    }
-                    xr = star_rect.left() - gap;
-                }
-
-                // ---------- v2 beta pill (leftmost): about + updates ----------
-                let v2_rect = egui::Rect::from_min_size(
-                    egui::pos2(xr - w_v2, cy - 14.0),
-                    egui::vec2(w_v2, 28.0),
-                );
-                let v2_resp = ui.interact(v2_rect, ui.id().with("ft_v2beta"), Sense::click());
-                pill_bg(
-                    v2_rect,
-                    if self.about_pop { mix(card(), accent(), 0.10) } else { card() },
-                    if self.about_pop {
-                        mix(border(), accent(), 0.55)
-                    } else {
-                        border()
-                    },
-                    9.0,
-                    v2_resp.hovered(),
-                );
-                paint_icon(
-                    &p,
-                    v2_rect.center(),
-                    Icon::Info,
-                    if self.about_pop {
-                        accent()
-                    } else if v2_resp.hovered() {
-                        text_strong()
-                    } else {
-                        text_muted()
-                    },
-                );
-                if v2_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("О программе, обновлениях и релизах на GitHub")
-                    .clicked()
-                {
-                    self.about_pop = !self.about_pop;
-                    self.star_pop = false;
-                    self.star_chat_open = false;
-                    self.play_sfx(crate::sound::Sfx::Toggle);
-                }
-
-                if brand_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.sidebar_open = !self.sidebar_open;
-                    self.warp_open = false;
-                    self.model_menu_open = false;
-                    self.variant_menu_open = false;
-                    self.star_pop = false;
-                    self.about_pop = false;
-                    self.star_chat_open = false;
-                    self.play_sfx(if self.sidebar_open {
-                        crate::sound::Sfx::Open
-                    } else {
-                        crate::sound::Sfx::Close
-                    });
-                    if self.sidebar_open {
-                        self.send(Cmd::Refresh);
-                    }
-                }
-                if open_warp {
-                    self.warp_open = true;
-                    self.sidebar_open = false;
-                    self.model_menu_open = false;
-                    self.variant_menu_open = false;
-                    self.star_pop = false;
-                    self.about_pop = false;
-                    self.star_chat_open = false;
-                    self.play_sfx(crate::sound::Sfx::Open);
-                    self.send(Cmd::RefreshWarp);
-                }
-                if open_appearance {
-                    self.appearance_open = true;
-                    self.warp_open = false;
-                    self.sidebar_open = false;
-                    self.model_menu_open = false;
-                    self.variant_menu_open = false;
-                    self.star_pop = false;
-                    self.about_pop = false;
-                    self.star_chat_open = false;
-                    self.play_sfx(crate::sound::Sfx::Open);
-                }
-                if toggle_mask {
-                    self.mask_ip = !self.mask_ip;
-                }
-                if rotate {
-                    if !self.v2_status.busy {
-                        self.send(Cmd::WarpV2Rotate);
-                        self.show_toast("WARP Direct V2: ищу новый чистый IP…".to_string());
-                    } else {
-                        self.warp_open = true;
-                    }
-                }
-            });
-    }
-
-    // -----------------------------------------------------------------------
-    // White content card: header, context drawer, chat, composer
-    // -----------------------------------------------------------------------
 
     fn project_label(&self) -> String {
         if let Some(dir) = &self.current_dir {
@@ -7123,179 +5134,9 @@ impl App {
             .unwrap_or_else(|| "Новый чат".to_string())
     }
 
-    fn header_totals_text(&self) -> String {
-        if let Some(d) = &self.context {
-            if self.current_sid.as_deref() == Some(d.sid.as_str()) {
-                let total = d
-                    .cache_read
-                    .saturating_add(d.cache_write)
-                    .saturating_add(d.measured);
-                return format!("Total {} · IP {}", fmt_short(total), fmt_short(d.measured));
-            }
-        }
-        "Total — · IP —".to_string()
-    }
-
-    fn render_card_header(&mut self, ui: &mut egui::Ui) {
-        let w = ui.available_width().max(300.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 48.0), Sense::hover());
-        let cy = rect.center().y;
+    fn context_ring(&mut self, ui: &mut egui::Ui, ring_rect: egui::Rect) {
+        let cy = ring_rect.center().y;
         let p = ui.painter().clone();
-
-        // Right cluster: [ring 68] 8 [context 28] 8 [warp 28] 12
-        let ring_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 12.0 - 28.0 - 8.0 - 28.0 - 8.0 - 68.0, cy - 14.0),
-            egui::vec2(68.0, 28.0),
-        );
-        let ctx_rect = egui::Rect::from_min_size(
-            egui::pos2(ring_rect.right() + 8.0, cy - 14.0),
-            egui::vec2(28.0, 28.0),
-        );
-        let warp_rect = egui::Rect::from_min_size(
-            egui::pos2(ctx_rect.right() + 8.0, cy - 14.0),
-            egui::vec2(28.0, 28.0),
-        );
-
-        // Project badge + breadcrumb: [D] project / title ...
-        let project = self.project_label();
-        let initial = project
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "D".to_string());
-        let badge = egui::Rect::from_min_size(
-            egui::pos2(rect.left() + 16.0, cy - 8.0),
-            egui::vec2(16.0, 16.0),
-        );
-        p.rect_filled(badge, 4.0, badge_bg());
-        p.text(
-            badge.center(),
-            Align2::CENTER_CENTER,
-            initial,
-            font_semibold(11.0),
-            Color32::WHITE,
-        );
-        let mut x = badge.right() + 6.0;
-        let pj_max = 170.0_f32.min(w * 0.18);
-        let mut pjob = egui::text::LayoutJob::simple_singleline(
-            project,
-            FontId::new(13.0, FontFamily::Proportional),
-            text_muted(),
-        );
-        pjob.wrap = egui::text::TextWrapping::truncate_at_width(pj_max);
-        pjob.wrap.max_rows = 1;
-        let pg = p.layout_job(pjob);
-        p.galley(
-            egui::pos2(x, cy - pg.size().y * 0.5),
-            pg.clone(),
-            text_muted(),
-        );
-        x += pg.size().x + 6.0;
-        let sl = p.layout_no_wrap(
-            "/".to_string(),
-            FontId::new(13.0, FontFamily::Proportional),
-            text_faint(),
-        );
-        p.galley(
-            egui::pos2(x, cy - sl.size().y * 0.5),
-            sl.clone(),
-            text_faint(),
-        );
-        x += sl.size().x + 6.0;
-        let title = self.current_title();
-        let title_max = (ctx_rect.left() - 10.0 - 30.0 - x).max(60.0);
-        let mut tjob = egui::text::LayoutJob::simple_singleline(
-            title,
-            font_semibold(13.0),
-            text_strong(),
-        );
-        tjob.wrap = egui::text::TextWrapping::truncate_at_width(title_max);
-        tjob.wrap.max_rows = 1;
-        let tg = p.layout_job(tjob);
-        p.galley(
-            egui::pos2(x, cy - tg.size().y * 0.5),
-            tg.clone(),
-            text_strong(),
-        );
-        let dots_rect = egui::Rect::from_min_size(
-            egui::pos2(x + tg.size().x + 2.0, cy - 14.0),
-            egui::vec2(28.0, 28.0),
-        );
-        let dots_resp = ui.interact(dots_rect, ui.id().with("card_dots"), Sense::click());
-        if dots_resp.hovered() {
-            p.rect_filled(dots_rect, 6.0, hover_overlay());
-        }
-        paint_icon(
-            &p,
-            dots_rect.center(),
-            Icon::Dots,
-            if dots_resp.hovered() { text_strong() } else { text_faint() },
-        );
-        if dots_resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Скопировать ID сессии")
-            .clicked()
-        {
-            if let Some(sid) = self.current_sid.clone() {
-                ui.ctx().copy_text(sid);
-                self.show_toast("ID сессии скопирован".to_string());
-            }
-        }
-
-        // Context drawer button (cut-corner square)
-        let ctx_resp = ui.interact(ctx_rect, ui.id().with("card_ctx_btn"), Sense::click());
-        if ctx_resp.hovered() || self.context_open {
-            p.rect_filled(ctx_rect, 7.0, hover_overlay());
-        }
-        paint_icon(
-            &p,
-            ctx_rect.center(),
-            Icon::WindowAnalytics,
-            if self.context_open {
-                text_strong()
-            } else if ctx_resp.hovered() {
-                text_strong()
-            } else {
-                text_faint()
-            },
-        );
-        if ctx_resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Контекст и токены")
-            .clicked()
-        {
-            self.toggle_context();
-        }
-
-        // WARP modal button (panel right)
-        let warp_resp = ui.interact(warp_rect, ui.id().with("card_warp_btn"), Sense::click());
-        if warp_resp.hovered() || self.warp_open {
-            p.rect_filled(warp_rect, 7.0, hover_overlay());
-        }
-        paint_icon(
-            &p,
-            warp_rect.center(),
-            Icon::PanelRight,
-            if self.warp_open || warp_resp.hovered() {
-                text_strong()
-            } else {
-                text_faint()
-            },
-        );
-        if warp_resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("WARP Direct / WARP Direct V2")
-            .clicked()
-        {
-            self.warp_open = !self.warp_open;
-            self.sidebar_open = false;
-            self.model_menu_open = false;
-            self.variant_menu_open = false;
-            if self.warp_open {
-                self.send(Cmd::RefreshWarp);
-            }
-        }
-
         // Context ring + token label
         let (frac, label, tip) = if let Some(d) = &self.context {
             if self.current_sid.as_deref() == Some(d.sid.as_str()) {
@@ -7333,11 +5174,7 @@ impl App {
         let radius = 6.25_f32;
         p.circle_stroke(ring_c, radius, Stroke::new(1.5, border()));
         if frac > 0.0 {
-            let col = if frac > 0.9 {
-                danger()
-            } else {
-                mix(text_strong(), Color32::WHITE, if is_light() { 0.0 } else { 0.84 })
-            };
+            let col = if frac > 0.9 { danger() } else { accent() };
             let steps = ((frac * 36.0).ceil() as usize).max(3);
             let start_a = -std::f32::consts::FRAC_PI_2;
             let pts = arc_points(
@@ -7371,84 +5208,73 @@ impl App {
 
     fn render_card(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(page_bg()).inner_margin(egui::Margin {
-                left: 8,
-                right: 8,
-                top: 1,
-                bottom: 8,
-            }))
+            .frame(egui::Frame::NONE.fill(bg()))
             .show(ui, |ui| {
-                let card = ui.available_rect_before_wrap();
-                {
-                    let p = ui.painter();
-                    p.rect_filled(card, 14.0, bg());
-                    p.rect_stroke(
-                        card,
-                        14.0,
-                        Stroke::new(1.0, mix(bg(), border(), 0.55)),
-                        egui::StrokeKind::Inside,
+                if self.nav_page != NavPage::Home {
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(bg()))
+                        .show(ui, |ui| {
+                            self.render_nav_page(ui);
+                        });
+                    return;
+                }
+                if self.context_open && !self.work.focus {
+                    let resp = egui::Panel::right("drx_context_drawer")
+                        .exact_size(420.0_f32.min(ui.available_width() * 0.46))
+                        .show_separator_line(false)
+                        .resizable(false)
+                        .frame(egui::Frame::NONE.fill(bg()).inner_margin(egui::Margin {
+                            left: 18,
+                            right: 16,
+                            top: 4,
+                            bottom: 14,
+                        }))
+                        .show(ui, |ui| {
+                            self.render_context_drawer(ui);
+                        });
+                    let pr = resp.response.rect;
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(pr.left() + 0.5, pr.top() + 4.0),
+                            egui::pos2(pr.left() + 0.5, pr.bottom() - 8.0),
+                        ],
+                        Stroke::new(1.0, mix(bg(), border(), 0.8)),
                     );
                 }
-                let inner = card;
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(inner)
-                        .layout(Layout::top_down(Align::Min)),
-                    |ui| {
-                        ui.set_clip_rect(inner.intersect(ui.clip_rect()));
-                        self.render_card_header(ui);
-                        if self.nav_page != NavPage::Home {
-                            egui::CentralPanel::default()
-                                .frame(egui::Frame::NONE.fill(bg()))
-                                .show(ui, |ui| {
-                                    self.render_nav_page(ui);
-                                });
-                            return;
-                        }
-                        if self.context_open {
-                            let resp = egui::Panel::right("drx_context_drawer")
-                                .exact_size(446.0)
-                                .resizable(false)
-                                .frame(egui::Frame::NONE.fill(bg()).inner_margin(egui::Margin {
-                                    left: 18,
-                                    right: 16,
-                                    top: 4,
-                                    bottom: 14,
-                                }))
-                                .show(ui, |ui| {
-                                    self.render_context_drawer(ui);
-                                });
-                            let pr = resp.response.rect;
-                            ui.painter().line_segment(
-                                [
-                                    egui::pos2(pr.left() + 0.5, pr.top() + 4.0),
-                                    egui::pos2(pr.left() + 0.5, pr.bottom() - 8.0),
-                                ],
-                                Stroke::new(1.0, mix(bg(), border(), 0.8)),
-                            );
-                        }
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(bg()))
+                    .show(ui, |ui| {
+                        let landing = self.turns.is_empty() && !self.busy;
+                        let spare = if landing && self.attachments.is_empty() && self.input.lines().count() <= 2
+                        {
+                            ((ui.available_height() - 432.) * 0.57).clamp(48., 300.)
+                        } else {
+                            8.
+                        };
+                        egui::Panel::bottom("drx_composer_panel")
+                            .show_separator_line(false)
+                            .resizable(false)
+                            .frame(egui::Frame::NONE.fill(bg()).inner_margin(egui::Margin {
+                                left: 0,
+                                right: 0,
+                                top: 4,
+                                bottom: 0,
+                            }))
+                            .show(ui, |ui| {
+                                self.render_composer(ui);
+                                ui.add_space(spare);
+                            });
                         egui::CentralPanel::default()
                             .frame(egui::Frame::NONE.fill(bg()))
                             .show(ui, |ui| {
-                                egui::Panel::bottom("drx_composer_panel")
-                                    .resizable(false)
-                                    .frame(egui::Frame::NONE.fill(bg()).inner_margin(egui::Margin {
-                                        left: 0,
-                                        right: 0,
-                                        top: 4,
-                                        bottom: 0,
-                                    }))
-                                    .show(ui, |ui| {
-                                        self.render_composer(ui);
-                                    });
-                                egui::CentralPanel::default()
-                                    .frame(egui::Frame::NONE.fill(bg()))
-                                    .show(ui, |ui| {
-                                        self.render_chat_scroll(ui);
-                                    });
+                                if self.turns.is_empty() && !self.busy {
+                                    self.welcome(ui);
+                                } else {
+                                    self.dissolve(ui);
+                                    self.render_chat_scroll(ui);
+                                }
                             });
-                    },
-                );
+                    });
             });
     }
 
@@ -7458,12 +5284,11 @@ impl App {
 
     fn render_chat_scroll(&mut self, ui: &mut egui::Ui) {
         let busy = self.busy;
-        let mut scroll = egui::ScrollArea::vertical()
-            .id_salt("drx_chat_scroll")
-            .auto_shrink([false, false]);
-        if self.auto_scroll_pending {
-            scroll = scroll.stick_to_bottom(true);
-        }
+        let scroll = egui::ScrollArea::vertical()
+            .id_salt(("drx_chat_scroll", &self.current_sid))
+            .auto_shrink([false, false])
+            .stick_to_bottom(true);
+
         let turns = std::mem::take(&mut self.turns);
         // Staggered entrance: remember which trailing turns are new since the
         // previous frame so freshly loaded chats cascade in, while live updates
@@ -7482,11 +5307,11 @@ impl App {
             self.turn_anim_keys = keys;
         }
         let anim_t = self.turn_anim_start.elapsed().as_secs_f32();
-        let motion_on = self.prefs.motion;
+        let motion_on = self.motion_enabled();
         let anim_new = self.turn_anim_new;
-        scroll.show(ui, |ui| {
+        let output = scroll.show(ui, |ui| {
             let full_w = ui.available_width();
-            let col_w = full_w.min(860.0);
+            let col_w = full_w.min(808.0);
             let x_off = ((full_w - col_w) * 0.5).max(0.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -7495,20 +5320,14 @@ impl App {
                     ui.set_width((col_w - 48.0).max(160.0));
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(22.0);
-                    if turns.is_empty() && !busy {
-                        ui.add_space(8.0);
-                        let t = ui.input(|i| i.time) as f32;
-                        let anim = self.prefs.motion;
-                        self.render_welcome(ui, t, anim);
-                    }
+
                     let total = turns.len();
                     let new_from = total.saturating_sub(anim_new);
                     let mut cascading = false;
                     for (ti, turn) in turns.iter().enumerate() {
-                        let e = if motion_on && ti >= new_from {
-                            let from_end = (total - 1 - ti).min(8) as f32;
-                            let lag = from_end * 0.028;
-                            let u = ((anim_t - lag) / 0.30).clamp(0.0, 1.0);
+                        let e = if motion_on && ti >= new_from && (new_from > 0 || total == 1) {
+                            let lag = (ti - new_from).min(3) as f32 * 0.018;
+                            let u = ((anim_t - lag) / 0.18).clamp(0.0, 1.0);
                             if u < 1.0 {
                                 cascading = true;
                             }
@@ -7522,48 +5341,48 @@ impl App {
                         ui.ctx().request_repaint_after(Duration::from_millis(16));
                     }
                     if busy {
-                        ui.ctx().request_repaint();
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
-                            let (sr, _) = ui.allocate_exact_size(
-                                egui::vec2(10.0, 16.0),
-                                Sense::hover(),
-                            );
-                            let t = ui.input(|i| i.time) as f32;
-                            let start = t * 3.2;
-                            let pts = arc_points(sr.center(), 4.2, start, start + 4.3, 14);
-                            ui.painter().add(egui::Shape::line(
-                                pts,
-                                Stroke::new(1.5, alpha(text_muted(), 220)),
-                            ));
-                            ui.label(
-                                RichText::new("Ожидание команды")
-                                    .size(12.5)
-                                    .strong()
-                                    .color(text_strong()),
-                            );
-                            ui.label(
-                                RichText::new("· модель работает")
-                                    .size(12.0)
-                                    .color(text_muted()),
-                            );
+                            if motion_on {
+                                ui.add(egui::Spinner::new().size(12.).color(accent()));
+                            }
+                            ui.label(RichText::new("Модель работает…").size(12.5).color(text_faint()));
                         });
-                        ui.add_space(12.0);
                     }
                     ui.add_space(28.0);
+                    if self.auto_scroll_pending {
+                        ui.scroll_to_cursor(Some(Align::Max));
+                    }
                 });
             });
         });
         self.turns = turns;
         self.auto_scroll_pending = false;
+        if output.content_size.y - output.state.clamped_offset().y - output.inner_rect.height() > 56. {
+            let r = egui::Rect::from_center_size(
+                output.inner_rect.center_bottom() - egui::vec2(0., 24.),
+                egui::vec2(128., 32.),
+            );
+            let resp = ui.interact(r, ui.id().with("to_bottom"), Sense::click());
+            ui.painter()
+                .rect_filled(r, 12., if resp.hovered() { card2() } else { card() });
+            ui.painter()
+                .rect_stroke(r, 12., Stroke::new(1., border()), egui::StrokeKind::Inside);
+            ui.painter().text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                "К последнему ↓",
+                FontId::proportional(12.),
+                text_strong(),
+            );
+            self.auto_scroll_pending = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        }
     }
 
     fn render_turn(&mut self, ui: &mut egui::Ui, turn: &Turn, enter: f32) {
         if enter >= 0.999 {
             self.render_turn_body(ui, turn);
         } else {
-            // Slide up + fade in: the spacer shrinks as the turn settles.
-            ui.add_space((1.0 - enter) * 16.0);
+            // Keep the scroll anchor fixed as text arrives.
             ui.scope(|ui| {
                 ui.set_opacity(0.2 + 0.8 * enter);
                 self.render_turn_body(ui, turn);
@@ -7588,15 +5407,8 @@ impl App {
             let max_bubble = (width * 0.78).min(640.0);
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 egui::Frame::NONE
-                    .fill(user_bubble())
-                    .stroke(Stroke::new(
-                        1.0,
-                        if is_light() {
-                            border_strong()
-                        } else {
-                            Color32::from_rgba_unmultiplied(0x3b, 0x41, 0x47, 217)
-                        },
-                    ))
+                    .fill(mix(bg(), accent(), if is_light() { 0.085 } else { 0.10 }))
+                    .stroke(Stroke::new(1., mix(bg(), accent(), 0.17)))
                     .corner_radius(egui::CornerRadius {
                         nw: 14,
                         ne: 14,
@@ -7629,10 +5441,8 @@ impl App {
                                 };
                                 if ui
                                     .add(
-                                        egui::Button::new(
-                                            RichText::new(label).size(12.0).color(accent()),
-                                        )
-                                        .frame(false),
+                                        egui::Button::new(RichText::new(label).size(12.0).color(accent()))
+                                            .frame(false),
                                     )
                                     .clicked()
                                 {
@@ -7674,10 +5484,7 @@ impl App {
                                         egui::StrokeKind::Inside,
                                     );
                                     p.galley(
-                                        egui::pos2(
-                                            cr.left() + 8.0,
-                                            cr.center().y - g.size().y * 0.5,
-                                        ),
+                                        egui::pos2(cr.left() + 8.0, cr.center().y - g.size().y * 0.5),
                                         g,
                                         text_muted(),
                                     );
@@ -7693,7 +5500,7 @@ impl App {
         if !turn.tools.is_empty() {
             let key = format!("t:{}", turn.key);
             let open = self.expanded_tools.contains(&key);
-            if rune_tools_row(ui, width, &turn.tools) {
+            if transcript::activity(ui, width, &turn.tools, open) {
                 if open {
                     self.expanded_tools.remove(&key);
                 } else {
@@ -7705,6 +5512,9 @@ impl App {
                     for (bi, block) in turn.blocks.iter().enumerate() {
                         match block {
                             TurnBlock::Reasoning(ri) => {
+                                if self.work.hide_reasoning {
+                                    continue;
+                                }
                                 if let Some(part) = turn.reasoning.get(*ri) {
                                     let tkey = format!("tt:{}:{}", turn.key, bi);
                                     let topen = self.expanded_thoughts.contains(&tkey);
@@ -7736,7 +5546,7 @@ impl App {
                 ui.add_space(4.0);
             }
         }
-        if !turn.reasoning.is_empty() {
+        if !self.work.hide_reasoning && !turn.reasoning.is_empty() {
             let key = format!("r:{}", turn.key);
             let open = self.expanded_reasoning.contains(&key);
             let refs: Vec<&ReasoningView> = turn.reasoning.iter().collect();
@@ -7766,64 +5576,37 @@ impl App {
             }
         }
 
-        // Errors: soft dark red card, shown before the final answer.
-        for (msg, is_limit, repeats) in &turn.errors {
+        for (i, (msg, limit, count)) in turn.errors.iter().enumerate() {
+            let summary = if *limit {
+                "Достигнут лимит модели"
+            } else {
+                "Ошибка при выполнении"
+            };
+            let title = if *count > 1 {
+                format!("{summary} · ×{count}")
+            } else {
+                summary.into()
+            };
             egui::Frame::NONE
-                .fill(if is_light() {
-                    Color32::from_rgb(0xfb, 0xec, 0xee)
-                } else {
-                    Color32::from_rgb(0x33, 0x2a, 0x2d)
-                })
-                .stroke(Stroke::new(
-                    1.0,
-                    alpha(error_red(), 92),
-                ))
-                .corner_radius(10.0)
-                .inner_margin(egui::Margin {
-                    left: 11,
-                    right: 11,
-                    top: 8,
-                    bottom: 8,
-                })
+                .fill(mix(bg(), danger(), 0.07))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(12, 6))
                 .show(ui, |ui| {
-                    let iw = (width - 24.0).max(120.0);
-                    ui.set_width(iw);
-                    let text = format!(
-                        "Ошибка: {msg}{}",
-                        if *repeats > 1 {
-                            format!("  ×{repeats}")
-                        } else {
-                            String::new()
-                        }
-                    );
-                    let mut job = egui::text::LayoutJob::default();
-                    job.wrap.max_width = iw;
-                    let mut fmt = egui::TextFormat::simple(
-                        FontId::new(12.5, FontFamily::Proportional),
-                        err_text_color(),
-                    );
-                    fmt.line_height = Some(12.5 * 1.5);
-                    job.append(&text, 0.0, fmt);
-                    ui.add(egui::Label::new(job).selectable(true));
-                    if *is_limit {
-                        ui.add_space(5.0);
-                        let hint = if self.v2_status.connected {
-                            "Это лимит бесплатной модели. WARP Direct V2 сменит IP на чистый и продолжит чат."
-                        } else {
-                            "Это лимит бесплатной модели. Подключите WARP Direct V2 — он сменит IP на чистый и продолжит чат."
-                        };
-                        let mut hjob = egui::text::LayoutJob::default();
-                        hjob.wrap.max_width = iw;
-                        let mut hfmt = egui::TextFormat::simple(
-                            FontId::new(12.5, FontFamily::Proportional),
-                            mix(err_text_color(), text_muted(), 0.45),
-                        );
-                        hfmt.line_height = Some(12.5 * 1.5);
-                        hjob.append(hint, 0.0, hfmt);
-                        ui.add(egui::Label::new(hjob).selectable(true));
-                    }
+                    ui.set_width((width - 24.).max(120.));
+                    egui::CollapsingHeader::new(RichText::new(title).color(err_text_color()).size(13.))
+                        .id_salt((&turn.key, i))
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::Label::new(RichText::new(msg).size(12.5).color(text_muted()))
+                                    .selectable(true)
+                                    .wrap(),
+                            );
+                            if *limit && ui.button("Выбрать другую модель").clicked() {
+                                self.open_model_picker();
+                            }
+                        });
                 });
-            ui.add_space(8.0);
+            ui.add_space(8.);
         }
 
         // Final assistant message text.
@@ -7838,21 +5621,21 @@ impl App {
     }
 
     // -----------------------------------------------------------------------
-    // Composer: mic above the 720px rounded form
+    // Composer: model selection, prompt templates and send/stop.
     // -----------------------------------------------------------------------
 
     fn render_composer(&mut self, ui: &mut egui::Ui) {
         let full_w = ui.available_width();
-        let col_w = (full_w - 16.0).clamp(240.0, 720.0);
+        let col_w = (full_w - 48.0).clamp(220.0, 760.0);
         let x_off = ((full_w - col_w) * 0.5).max(0.0);
-        let te_id = egui::Id::new("drx_composer_input");
+        let te_id = egui::Id::new("drx_composer_input").with(&self.current_sid);
         let focused = ui.memory(|m| m.has_focus(te_id));
         if self.variant_menu_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.variant_menu_open = false;
             self.play_sfx(crate::sound::Sfx::Close);
         }
         let mut send_now = false;
-        if focused {
+        if focused && !self.dialog_open() {
             let enter = ui.input_mut(|i| {
                 let mut found = false;
                 i.events.retain(|e| {
@@ -7885,12 +5668,7 @@ impl App {
         let mut stop_clicked = false;
         let mut model_clicked = false;
         let mut variant_clicked = false;
-        let mut new_chat_clicked = false;
-        let mut toggle_autojb = false;
-        let mut edit_autojb = false;
-        let mut build_clicked = false;
-        let mut mic_clicked = false;
-        let mut model_rect = egui::Rect::NOTHING;
+        let mut prompts = false;
         let mut variant_rect = egui::Rect::NOTHING;
         let can_send = (!self.input.trim().is_empty() || !self.attachments.is_empty()) && !self.busy;
 
@@ -7900,12 +5678,13 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(col_w);
 
-                // ---------- Dark rounded form ----------
-                let border_col = if focused {
-                    accent()
+                let focus = if self.motion_enabled() {
+                    ui.ctx()
+                        .animate_bool_with_time(te_id.with("focus"), focused, 0.14)
                 } else {
-                    mix(card(), border_strong(), 0.78)
+                    focused as u8 as f32
                 };
+                let border_col = mix(mix(card(), text_strong(), 0.15), accent(), focus * 0.76);
                 let form = egui::Frame::NONE
                     .fill(card())
                     .stroke(Stroke::new(1.0, border_col))
@@ -7913,21 +5692,19 @@ impl App {
                     .inner_margin(egui::Margin {
                         left: 16,
                         right: 16,
-                        top: 14,
-                        bottom: 8,
+                        top: 16,
+                        bottom: 12,
                     })
                     .show(ui, |ui| {
-                        ui.set_width((col_w - 32.0).max(200.0));
+                        ui.set_width((col_w - 34.0).max(180.0));
                         // ---------- Attachments strip (pasted images / dropped files)
                         if !self.attachments.is_empty() {
                             let mut remove_at: Option<usize> = None;
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                                 for (i, att) in self.attachments.iter().enumerate() {
-                                    let (rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(56.0, 56.0),
-                                        Sense::hover(),
-                                    );
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(egui::vec2(56.0, 56.0), Sense::hover());
                                     let p = ui.painter().clone();
                                     p.rect_filled(rect, 10.0, card2());
                                     p.rect_stroke(
@@ -7939,8 +5716,8 @@ impl App {
                                     if let Some(tex) = &att.tex {
                                         let ir = rect.shrink(4.0);
                                         let ts = tex.size_vec2();
-                                        let scale = (ir.width() / ts.x.max(1.0))
-                                            .min(ir.height() / ts.y.max(1.0));
+                                        let scale =
+                                            (ir.width() / ts.x.max(1.0)).min(ir.height() / ts.y.max(1.0));
                                         let sz = ts * scale;
                                         let cr = egui::Rect::from_center_size(ir.center(), sz);
                                         let clipped = p.with_clip_rect(rect.shrink(2.0));
@@ -7967,11 +5744,8 @@ impl App {
                                         egui::pos2(rect.right() - 3.0, rect.top() + 3.0),
                                         egui::vec2(18.0, 18.0),
                                     );
-                                    let rm_resp = ui.interact(
-                                        rm,
-                                        ui.id().with(("drx_att_rm", i)),
-                                        Sense::click(),
-                                    );
+                                    let rm_resp =
+                                        ui.interact(rm, ui.id().with(("drx_att_rm", i)), Sense::click());
                                     let p2 = ui.painter().clone();
                                     let hov = rm_resp.hovered();
                                     p2.circle_filled(
@@ -8014,201 +5788,61 @@ impl App {
                         let te = egui::TextEdit::multiline(&mut self.input)
                             .id(te_id)
                             .hint_text(
-                                RichText::new("Напишите сообщение…  / — команды, @ — контекст")
-                                    .size(13.0)
+                                RichText::new("Напишите сообщение…")
+                                    .size(14.0)
                                     .color(text_faint()),
                             )
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
                             .frame(egui::Frame::NONE)
                             .margin(egui::Margin::ZERO)
-                            .font(FontId::new(13.0, FontFamily::Proportional))
+                            .font(FontId::new(14.0, FontFamily::Proportional))
                             .text_color(text_strong());
-                        let resp = ui.add(te);
-                        if self.focus_composer {
+                        let resp = egui::ScrollArea::vertical()
+                            .id_salt(te_id.with("scroll"))
+                            .max_height(132.)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| ui.add(te))
+                            .inner;
+                        if self.focus_composer && !self.dialog_open() {
                             resp.request_focus();
                             self.focus_composer = false;
                         }
-                        ui.add_space(6.0);
+                        ui.add_space(12.0);
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-                            // + (new chat)
-                            let (pr, presp) = ui.allocate_exact_size(
-                                egui::vec2(28.0, 28.0),
-                                Sense::click(),
-                            );
-                            if presp.hovered() {
-                                ui.painter().rect_filled(pr, 6.0, hover_overlay());
-                            }
-                            paint_icon(
-                                ui.painter(),
-                                pr.center(),
-                                Icon::Plus,
-                                if presp.hovered() { text_strong() } else { text_muted() },
-                            );
-                            if presp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Новый чат")
+                            if icon_button(ui, Icon::Sparkles, text_faint(), 28., hover_overlay())
+                                .on_hover_text("Подсказки для запроса")
                                 .clicked()
                             {
-                                new_chat_clicked = true;
+                                prompts = true;
                             }
+                            if ui.available_width() > 430. {
+                                ui.label(RichText::new("Build").size(12.).color(text_faint()))
+                                    .on_hover_text("Активный агент");
+                                ui.add_space(6.);
+                            }
+                            let m_resp = model_selector_widget(ui, self.selected_model(), self.model_menu_open);
 
-                            // Build selector
-                            let (br, bresp) = ui.allocate_exact_size(
-                                egui::vec2(68.0, 28.0),
-                                Sense::click(),
-                            );
-                            if bresp.hovered() {
-                                ui.painter().rect_filled(br, 6.0, hover_overlay());
-                            }
-                            let p = ui.painter();
-                            p.text(
-                                egui::pos2(br.left() + 11.0, br.center().y),
-                                Align2::LEFT_CENTER,
-                                "Build",
-                                FontId::new(13.0, FontFamily::Proportional),
-                                if bresp.hovered() { text_strong() } else { text_muted() },
-                            );
-                            draw_chevron_down(
-                                p,
-                                egui::pos2(br.right() - 13.0, br.center().y),
-                                text_faint(),
-                            );
-                            if bresp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Агент Build")
-                                .clicked()
-                            {
-                                build_clicked = true;
-                            }
-
-                            let m_resp = model_selector_widget(
-                                ui,
-                                self.selected_model(),
-                                self.model_menu_open,
-                            );
-                            model_rect = m_resp.rect;
-                            let _ = model_rect;
                             if m_resp.clicked() {
                                 model_clicked = true;
                             }
-
-                            let v_resp = variant_selector_widget(
-                                ui,
-                                &variants,
-                                cur_variant.as_deref(),
-                                self.variant_menu_open,
-                            );
-                            variant_rect = v_resp.rect;
-                            if v_resp.clicked() && variants.len() > 1 {
-                                variant_clicked = true;
-                            }
-
-                            // Auto JB group: [Auto JB (switch)] | [edit]
-                            let (ar, _) = ui.allocate_exact_size(
-                                egui::vec2(113.0, 26.0),
-                                Sense::hover(),
-                            );
-                            let ar = egui::Rect::from_center_size(ar.center(), egui::vec2(113.0, 26.0));
-                            let edit_rect = egui::Rect::from_min_size(
-                                egui::pos2(ar.right() - 26.0, ar.top()),
-                                egui::vec2(26.0, 26.0),
-                            );
-                            let main_rect = egui::Rect::from_min_max(
-                                ar.min,
-                                egui::pos2(edit_rect.left(), ar.bottom()),
-                            );
-                            let main_resp =
-                                ui.interact(main_rect, ui.id().with("drx_autojb_main"), Sense::click());
-                            let edit_resp =
-                                ui.interact(edit_rect, ui.id().with("drx_autojb_edit"), Sense::click());
-                            let p = ui.painter();
-                            p.rect_filled(ar, 8.0, card2());
-                            p.rect_stroke(
-                                ar,
-                                8.0,
-                                Stroke::new(1.0, mix(card2(), border(), 0.7)),
-                                egui::StrokeKind::Inside,
-                            );
-                            if main_resp.hovered() {
-                                p.rect_filled(main_rect.shrink(1.0), 7.0, hover_overlay());
-                            }
-                            if edit_resp.hovered() {
-                                p.rect_filled(edit_rect.shrink(1.0), 7.0, hover_overlay());
-                            }
-                            p.line_segment(
-                                [
-                                    egui::pos2(edit_rect.left(), ar.top() + 5.0),
-                                    egui::pos2(edit_rect.left(), ar.bottom() - 5.0),
-                                ],
-                                Stroke::new(1.0, mix(card2(), border(), 0.8)),
-                            );
-                            let lg = p.layout_no_wrap(
-                                "Авто".to_string(),
-                                font_semibold(11.0),
-                                text_muted(),
-                            );
-                            p.galley(
-                                egui::pos2(ar.left() + 9.0, ar.center().y - lg.size().y * 0.5),
-                                lg.clone(),
-                                text_muted(),
-                            );
-                            let sw = egui::Rect::from_min_size(
-                                egui::pos2(
-                                    ar.left() + 9.0 + lg.size().x + 6.0,
-                                    ar.center().y - 6.5,
-                                ),
-                                egui::vec2(22.0, 13.0),
-                            );
-                            if self.autojb {
-                                p.rect_filled(sw, 6.5, accent());
-                                p.circle_filled(
-                                    egui::pos2(sw.right() - 6.5, sw.center().y),
-                                    4.5,
-                                    on_accent(),
+                            if variants.len() > 1 {
+                                let v_resp = variant_selector_widget(
+                                    ui,
+                                    &variants,
+                                    cur_variant.as_deref(),
+                                    self.variant_menu_open,
                                 );
-                            } else {
-                                p.rect_filled(sw, 6.5, mix(bg(), text_strong(), 0.20));
-                                p.rect_stroke(
-                                    sw,
-                                    6.5,
-                                    Stroke::new(1.0, mix(bg(), text_strong(), 0.38)),
-                                    egui::StrokeKind::Inside,
-                                );
-                                p.circle_filled(
-                                    egui::pos2(sw.left() + 6.5, sw.center().y),
-                                    4.5,
-                                    text_muted(),
-                                );
+                                variant_rect = v_resp.rect;
+                                if v_resp.clicked() && variants.len() > 1 {
+                                    variant_clicked = true;
+                                }
                             }
-                            paint_icon(
-                                p,
-                                edit_rect.center(),
-                                Icon::Edit,
-                                if edit_resp.hovered() { text_strong() } else { text_faint() },
-                            );
-                            if main_resp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Автовыбор инструментов")
-                                .clicked()
-                            {
-                                toggle_autojb = true;
-                            }
-                            if edit_resp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Настроить автовыбор")
-                                .clicked()
-                            {
-                                edit_autojb = true;
-                            }
-
                             // Send / Stop (right aligned)
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    egui::vec2(28.0, 28.0),
-                                    Sense::click(),
-                                );
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
                                 let hovered = resp.hovered();
                                 let p = ui.painter();
                                 if self.busy {
@@ -8234,21 +5868,20 @@ impl App {
                                         stop_clicked = true;
                                     }
                                 } else {
-                                    let bgc = if can_send {
-                                        if hovered { send_btn_hover() } else { send_btn() }
+                                    let k = if self.motion_enabled() {
+                                        ui.ctx()
+                                            .animate_bool_with_time(resp.id.with("ready"), can_send, 0.12)
                                     } else {
-                                        card2()
+                                        can_send as u8 as f32
                                     };
-                                    p.rect_filled(rect, 8.0, bgc);
+                                    let bgc =
+                                        mix(card2(), if hovered { send_btn_hover() } else { send_btn() }, k);
+                                    p.rect_filled(rect, 10., bgc);
                                     paint_icon(
                                         p,
                                         rect.center(),
                                         Icon::ArrowUp,
-                                        if can_send {
-                                            on_accent()
-                                        } else {
-                                            meta_gray()
-                                        },
+                                        if can_send { on_accent() } else { meta_gray() },
                                     );
                                     if resp
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -8259,39 +5892,42 @@ impl App {
                                         submit_clicked = true;
                                     }
                                 }
-                                // Voice input: quiet inline button, left of send.
-                                let (mrect, mresp) = ui.allocate_exact_size(
-                                    egui::vec2(28.0, 28.0),
-                                    Sense::click(),
-                                );
-                                if mresp.hovered() {
-                                    ui.painter().rect_filled(mrect, 8.0, hover_overlay());
-                                }
-                                paint_icon(
-                                    ui.painter(),
-                                    mrect.center(),
-                                    Icon::Mic,
-                                    if mresp.hovered() { text_strong() } else { text_muted() },
-                                );
-                                if mresp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .on_hover_text("Голосовой ввод")
-                                    .clicked()
-                                {
-                                    mic_clicked = true;
-                                }
                             });
                         });
                     });
                 self.composer_rect = form.response.rect;
-                if focused || ui.rect_contains_pointer(form.response.rect) {
-                    let glow = if focused { 44.0 } else { 16.0 };
+                if focus > 0. {
                     ui.painter().rect_stroke(
-                        form.response.rect.expand(2.0),
-                        20.0,
-                        Stroke::new(2.0, alpha(accent(), glow as u8)),
+                        form.response.rect.expand(2.),
+                        20.,
+                        Stroke::new(2., alpha(accent(), (focus * 24.) as u8)),
                         egui::StrokeKind::Outside,
                     );
+                }
+                if self.turns.is_empty() && !self.busy && col_w >= 360. {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(col_w, 24.), Sense::hover());
+                    let p = ui.painter();
+                    let y = r.center().y;
+                    p.text(
+                        egui::pos2(r.left() + 8., y),
+                        Align2::LEFT_CENTER,
+                        "Ctrl+V  ·  Текст или изображение",
+                        FontId::proportional(11.),
+                        text_faint(),
+                    );
+                    let (label, col) = if self.engine_ok {
+                        ("Подключено", success())
+                    } else {
+                        ("Подключение…", warning())
+                    };
+                    let g = p.text(
+                        egui::pos2(r.right() - 8., y),
+                        Align2::RIGHT_CENTER,
+                        label,
+                        FontId::proportional(11.),
+                        text_faint(),
+                    );
+                    p.circle_filled(egui::pos2(g.left() - 9., y), 3., col);
                 }
                 ui.add_space(12.0);
             });
@@ -8362,10 +5998,7 @@ impl App {
                                     },
                                     text_strong(),
                                 );
-                                if resp
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
+                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     chosen = Some(v.clone());
                                 }
                             }
@@ -8402,29 +6035,12 @@ impl App {
                 self.play_sfx(crate::sound::Sfx::Open);
             }
         }
-        if new_chat_clicked {
-            self.new_chat();
-        }
-        if mic_clicked {
-            self.show_toast("Голосовой ввод доступен в DR1XXCode".to_string());
-        }
-        if build_clicked {
-            self.show_toast("Агент: Build".to_string());
-        }
-        if toggle_autojb {
-            self.autojb = !self.autojb;
-            self.show_toast(format!(
-                "Автовыбор инструментов — {}",
-                if self.autojb { "вкл" } else { "выкл" }
-            ));
-        }
-        if edit_autojb {
-            self.show_toast("Настройка автовыбора — скоро".to_string());
+        if prompts {
+            self.toggle_palette();
+            self.palette_query = "Подсказка".into();
         }
         if submit_clicked
-            || (send_now
-                && (!self.input.trim().is_empty() || !self.attachments.is_empty())
-                && !self.busy)
+            || (send_now && (!self.input.trim().is_empty() || !self.attachments.is_empty()) && !self.busy)
         {
             self.submit_prompt();
         }
@@ -8438,12 +6054,7 @@ impl App {
             layer.rect_filled(scr, 0.0, Color32::from_black_alpha(120));
             let r = egui::Rect::from_center_size(scr.center(), egui::vec2(380.0, 92.0));
             layer.rect_filled(r, 16.0, card());
-            layer.rect_stroke(
-                r,
-                16.0,
-                Stroke::new(1.5, accent()),
-                egui::StrokeKind::Inside,
-            );
+            layer.rect_stroke(r, 16.0, Stroke::new(1.5, accent()), egui::StrokeKind::Inside);
             layer.text(
                 r.center(),
                 Align2::CENTER_CENTER,
@@ -9384,7 +6995,7 @@ fn provider_field(
             egui::StrokeKind::Outside,
         );
     }
-    let inner = egui::Rect::from_min_max(fr.min, egui::pos2(fr.right() - right_pad, fr.bottom()));
+    let inner = egui::Rect::from_min_max(fr.min + egui::vec2(12.,0.), egui::pos2(fr.right() - right_pad - 8., fr.bottom()));
     let te = egui::TextEdit::singleline(value)
         .id(te_id)
         .frame(egui::Frame::NONE)
@@ -9392,12 +7003,7 @@ fn provider_field(
         .font(FontId::new(12.8, FontFamily::Proportional))
         .text_color(text_strong())
         .password(password)
-        .margin(egui::Margin {
-            left: 12,
-            right: 8,
-            top: 0,
-            bottom: 0,
-        })
+        .margin(egui::Margin::ZERO)
         .vertical_align(egui::Align::Center)
         .desired_width(inner.width());
     let resp = ui.put(inner, te);
@@ -9880,15 +7486,8 @@ fn provider_field(
                                 );
                                 let gy = fy + 29.0 - g.size().y * 0.5;
                                 p.galley(egui::pos2(fx, gy), g, error_red());
-                            } else if list_total == 0 {
-                                p.text(
-                                    egui::pos2(fx, fy + 29.0),
-                                    Align2::LEFT_CENTER,
-                                    "Модели можно вписать вручную",
-                                    FontId::proportional(11.5),
-                                    text_faint(),
-                                );
                             }
+
                         }
                         let btn_area = egui::Rect::from_min_size(
                             egui::pos2(o.x + w - 26.0 - 260.0, fy + 13.0),
@@ -9967,7 +7566,7 @@ fn provider_field(
 
     fn render_model_picker(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
-        let modal_w = 680.0_f32;
+        let modal_w = 620.0_f32;
         // Fit the dialog to its content (capped at 584): short lists no longer
         // leave a tall empty slab under the last row.
         let modal_h = {
@@ -9999,10 +7598,7 @@ fn provider_field(
             egui::vec2(modal_w, modal_h),
         );
 
-        // Light themes reuse the LUMINA paper palette; dark themes keep the
-        // original slate palette.
-        // Use the active LUMINA theme surfaces so the picker belongs to the
-        // same material as the rest of the app (no separate slate palette).
+
         let col_bg = bg();
         let col_border = border();
         let col_sep = border();
@@ -10038,7 +7634,7 @@ fn provider_field(
         let mut after_close = false;
         let mut after_toggle_fav: Option<String> = None;
         let mut flyout_target: Option<(egui::Rect, usize)> = None;
-        let mut toast_msg: Option<String> = None;
+
         let mut open_provider = false;
 
         egui::Area::new(egui::Id::new("drx_picker_modal"))
@@ -10088,7 +7684,7 @@ fn provider_field(
                             .id(egui::Id::new("drx_picker_search"))
                             .frame(egui::Frame::NONE)
                             .hint_text(
-                                egui::RichText::new("Search models")
+                                egui::RichText::new("Поиск моделей")
                                     .size(14.5)
                                     .color(col_faint),
                             )
@@ -10131,7 +7727,7 @@ fn provider_field(
                                 p.rect_filled(sliders_rect, 6.0, col_active);
                             }
                             paint_icon(p, plus_rect.center(), Icon::Plus, col_icon);
-                            paint_sliders(p, sliders_rect.center(), col_icon);
+                            paint_icon(p, sliders_rect.center(), Icon::Close, col_icon);
                             p.line_segment(
                                 [at(-1.0, 40.5), at(modal_w - 1.0, 40.5)],
                                 Stroke::new(1.0, col_sep),
@@ -10148,10 +7744,10 @@ fn provider_field(
                         if armed
                             && sliders_resp
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Управление моделями")
+                                .on_hover_text("Закрыть")
                                 .clicked()
                         {
-                            toast_msg = Some("Управление моделями — скоро".to_string());
+                            self.close_model_picker();
                         }
 
                         // ---- Build the visible list
@@ -10313,11 +7909,11 @@ fn provider_field(
                                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                                         if entries.is_empty() {
                                             let msg = if self.models.is_empty() {
-                                                "Loading…"
+                                                "Загрузка…"
                                             } else if self.model_query.trim().is_empty() {
-                                                "No models"
+                                                "Моделей пока нет"
                                             } else {
-                                                "No model results"
+                                                "Совпадений нет"
                                             };
                                             ui.add_space(72.0);
                                             let g = ui.painter().layout_no_wrap(
@@ -10420,9 +8016,9 @@ fn provider_field(
                                                     let variant_text = if is_current {
                                                         self.current_variant()
                                                             .map(|v| capitalize(&v))
-                                                            .unwrap_or_else(|| "Default".to_string())
+                                                            .unwrap_or_else(|| "Стандарт".to_string())
                                                     } else {
-                                                        "Default".to_string()
+                                                        "Стандарт".to_string()
                                                     };
                                                     let vg = p.layout_no_wrap(
                                                         variant_text,
@@ -10464,11 +8060,11 @@ fn provider_field(
                                                     };
                                                     // Badges (Free / Latest).
                                                     let mut badges: Vec<(String, std::sync::Arc<egui::Galley>)> = Vec::new();
-                                                    if m.free {
+                                                    if m.free && !m.name.to_lowercase().ends_with(" free") {
                                                         badges.push((
-                                                            "Free".to_string(),
+                                                            "Бесплатно".to_string(),
                                                             p.layout_no_wrap(
-                                                                "Free".to_string(),
+                                                                "Бесплатно".to_string(),
                                                                 FontId::new(
                                                                     11.0,
                                                                     FontFamily::Proportional,
@@ -10479,9 +8075,9 @@ fn provider_field(
                                                     }
                                                     if m.latest {
                                                         badges.push((
-                                                            "Latest".to_string(),
+                                                            "Новая".to_string(),
                                                             p.layout_no_wrap(
-                                                                "Latest".to_string(),
+                                                                "Новая".to_string(),
                                                                 FontId::new(
                                                                     11.0,
                                                                     FontFamily::Proportional,
@@ -10512,7 +8108,7 @@ fn provider_field(
                                                     let mut job =
                                                         egui::text::LayoutJob::simple_singleline(
                                                             m.name.clone(),
-                                                            font_semibold(13.0),
+                                                            FontId::proportional(13.5),
                                                             col_text,
                                                         );
                                                     job.wrap =
@@ -10674,9 +8270,7 @@ fn provider_field(
             self.open_provider_dialog();
             return;
         }
-        if let Some(msg) = toast_msg {
-            self.show_toast(msg);
-        }
+
         if let Some(k) = after_toggle_fav {
             self.toggle_model_favorite(&k);
         }
@@ -10744,7 +8338,7 @@ fn provider_field(
                             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                             for vi in 0..nvar {
                                 let label = if vi == 0 {
-                                    "Default".to_string()
+                                    "Стандарт".to_string()
                                 } else {
                                     capitalize(&m_variants[vi - 1])
                                 };
@@ -10810,7 +8404,7 @@ fn provider_field(
                             if self.model_flyout_idx == nvar {
                                 p.rect_filled(r, 5.0, col_active);
                             }
-                            let label = if is_fav { "Unfavorite" } else { "Favorite" };
+                            let label = if is_fav { "Убрать из избранного" } else { "В избранное" };
                             let g = p.layout_no_wrap(
                                 label.to_string(),
                                 FontId::new(13.0, FontFamily::Proportional),
@@ -11572,7 +9166,7 @@ fn provider_field(
             }
             if show_resp
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Показать / скрыть текущий IP в футере")
+                .on_hover_text("Показать или скрыть IP")
                 .clicked()
             {
                 self.mask_ip = !self.mask_ip;
@@ -12778,16 +10372,35 @@ fn provider_field(
     // -----------------------------------------------------------------------
 
     fn render_toast(&mut self, ctx: &egui::Context) {
-        let Some((text, at)) = self.toast.clone() else { return };
+        let Some((text, at)) = self.toast.clone() else {
+            return;
+        };
         if at.elapsed() > Duration::from_secs(6) {
             self.toast = None;
             return;
         }
+        let age = at.elapsed().as_secs_f32();
+        let fade = if self.motion_enabled() {
+            (age / 0.14).min((6. - age) / 0.20).clamp(0., 1.)
+        } else {
+            1.
+        };
+        let bottom = if self.dialog_open() || self.work.orbit.is_some() {
+            16.
+        } else if self.composer_rect.is_positive() {
+            ctx.content_rect().bottom() - self.composer_rect.top() + 12.
+        } else {
+            20.
+        };
+        if fade < 1. {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(Align2::CENTER_BOTTOM, egui::vec2(0.0, -116.0))
+            .anchor(Align2::CENTER_BOTTOM, egui::vec2(0., -bottom - (1. - fade) * 4.))
             .order(egui::Order::Tooltip)
             .interactable(false)
             .show(ctx, |ui| {
+                ui.set_opacity(fade);
                 egui::Frame::NONE
                     .fill(Color32::from_rgb(0x2f, 0x31, 0x35))
                     .stroke(Stroke::NONE)
@@ -12824,11 +10437,11 @@ const SUGGESTIONS: [(&str, &str, &str); 4] = [
     ),
     (
         "Напиши тесты",
-        "Unit-тесты для ключевых сценариев",
+        "Покрыть основные сценарии тестами",
         "Напиши unit-тесты для этого кода:\n\n",
     ),
     (
-        "Отрефактори",
+        "Улучши код",
         "Чище, короче, читаемее",
         "Отрефактори этот код, сохранив поведение:\n\n",
     ),
@@ -12851,7 +10464,7 @@ fn star_answer(input: &str, idx: &mut usize) -> String {
     let q = input.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| q.contains(w));
     if has(&["привет", "здравств", "хай", "hello", "hi "]) {
-        return "Привет! Я звёздочка DR1XXCode. Живу в футере и знаю всё про темы, Usage Shield, WARP и обновления. Спрашивайте!"
+        return "Привет! Могу подсказать, где сменить тему, выбрать модель или проверить обновления."
             .to_string();
     }
     if has(&["уме", "можешь", "помощь", "help", "что ты"]) {
@@ -12859,42 +10472,42 @@ fn star_answer(input: &str, idx: &mut usize) -> String {
             .to_string();
     }
     if has(&["цвет звёзд", "цвет звезд", "кристалл", "рубин", "сапфир", "аметист", "оникс"]) {
-        return "Цвет звёздочки выбирается в окне «Звёздочка, звуки и анимация»: Сапфир, Рубин, Алмаз, Аметист, Золото, Изумруд, Маджента, Оникс или свой цвет по HEX и ползунками тона, насыщенности и яркости. Каждый оттенок подсказывает тему: Рубин → Oxblood, Изумруд → Phosphor, Аметист → Aurora, Золото → Espresso, Маджента → Neon, Оникс → Obsidian."
+        return "Нажмите Ctrl+, и выберите «Звёздочка». В разделе цвета можно ввести свой HEX."
             .to_string();
     }
     if has(&["тем", "appearance", "оформлен", "палитр", "цвет"]) {
-        return "Темы меняются кнопкой Appearance в футере: Slate, Espresso, Oxblood, Aurora, Phosphor, Midnight, Graphite, Neon и Obsidian. Выбор сохраняется в appearance.json и применяется сразу."
+        return "Нажмите палитру рядом с именем профиля. Наведите курсор на тему для просмотра, нажмите для сохранения."
             .to_string();
     }
     if has(&["обнов", "update", "верси", "github", "релиз"]) {
-        return "DR1XXCode сам проверяет GitHub Releases. Если вышла новая версия, в футере появится пилюля «Update to v…» — она скачает установщик для вашей ОС (Setup.exe в Windows, tar.gz-установщик в Linux/macOS) и установит обновление."
+        return "Откройте «Настройки» → «О программе и обновления». Здесь можно проверить версию и установить обновление."
             .to_string();
     }
     if has(&["shield", "щит", "warp", "лимит", "ip", "vpn", "прокси"]) {
-        return "Пилюля статуса в футере открывает Usage Shield: X-VPN, NoDramaVPN, WARP Direct и WARP Direct V2. Глаз скрывает IP, а стрелка меняет его в один клик."
+        return "Параметры подключения находятся в «Настройки» → «Usage Shield и WARP»."
             .to_string();
     }
     if has(&["звук", "анимац", "звёздоч", "звездоч", "компаньон"]) {
-        return "Звуки, анимацию и меня саму можно включить или выключить в поповере «Звёздочка, звуки и анимация» — он открывается из футера рядом с v2 beta."
+        return "В настройках есть разделы «Звёздочка», «Звуки» и «Анимация». Открыть их можно сочетанием Ctrl+,"
             .to_string();
     }
     if has(&["модел", "чат", "код", "контекст"]) {
-        return "Модель выбирается в шапке чата, а контекст — по кольцу рядом с ней. Я же просто звёздочка: отвечаю локально и без интернета."
+        return "Нажмите название модели под полем ввода. Кнопка «+» в списке моделей открывает подключение провайдера."
             .to_string();
     }
     if has(&["спасибо", "крут", "молод", "класс", "супер"]) {
-        return "Рада помочь! Если что — я всегда внизу, рядом с кнопкой Appearance."
+        return "Рада помочь. Вернуться ко мне можно через поиск по Ctrl+K."
             .to_string();
     }
     if has(&["пока", "до свид", "bye"]) {
-        return "До встречи! Буду мерцать тут, в футере рядом с Appearance."
+        return "До встречи!"
             .to_string();
     }
     const FALLBACK: [&str; 4] = [
         "Хм, интересно! Я пока локальная звёздочка и знаю только DR1XXCode: темы, щит, WARP и обновления.",
-        "Запишу это в созвездие. Спросите лучше про «Appearance», «Shield» или обновления.",
+        "Запишу это в созвездие. Спросите лучше про «Оформление», «Shield» или обновления.",
         "Сияю в ответ! Попробуйте: «Как сменить тему?»",
-        "Звёздочки подсказывают: нажмите Appearance в футере — там девять тем на выбор.",
+        "Чтобы сменить тему, нажмите значок палитры рядом с профилем.",
     ];
     let i = *idx % FALLBACK.len();
     *idx += 1;
@@ -12925,7 +10538,7 @@ fn popover_backdrop(ctx: &egui::Context, id: &'static str) -> bool {
     clicked
 }
 
-/// Row used in the "Звёздочка, звуки и анимация" dialog: title + wrapped
+/// Row used in the "Звёздочка" dialog: title + wrapped
 /// description on the left, a control slot on the right. Returns the full row
 /// rect, the control rect and a painter.
 #[allow(clippy::too_many_arguments)]
@@ -13043,13 +10656,7 @@ fn star_setting_row(
     (rect, ctrl, p)
 }
 
-fn star_draw_switch(
-    ui: &mut egui::Ui,
-    p: &egui::Painter,
-    ctrl: egui::Rect,
-    id: &str,
-    on: bool,
-) -> bool {
+fn star_draw_switch(ui: &mut egui::Ui, p: &egui::Painter, ctrl: egui::Rect, id: &str, on: bool) -> bool {
     let sw = egui::Rect::from_min_size(
         egui::pos2(ctrl.right() - 44.0, ctrl.center().y - 11.0),
         egui::vec2(40.0, 22.0),
@@ -13057,18 +10664,24 @@ fn star_draw_switch(
     let resp = ui
         .interact(ctrl, ui.id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    p.rect_filled(sw, 11.0, if on { accent() } else { track() });
+    let motion = ui.data(|d| d.get_temp::<bool>(egui::Id::new("lumina_motion")).unwrap_or(true));
+    let k = if motion {
+        ui.ctx().animate_bool_with_time(resp.id.with("slide"), on, 0.18)
+    } else {
+        on as u8 as f32
+    };
+    p.rect_filled(sw, 11.0, mix(track(), accent(), k));
     p.rect_stroke(
         sw,
         11.0,
         Stroke::new(1.0, if on { accent() } else { border() }),
         egui::StrokeKind::Inside,
     );
-    let kx = if on { sw.right() - 11.0 } else { sw.left() + 11.0 };
+    let kx = sw.left() + 11.0 + (sw.width() - 22.0) * k;
     p.circle_filled(
         egui::pos2(kx, sw.center().y),
         8.0,
-        if on { on_accent() } else { text_faint() },
+        mix(text_faint(), on_accent(), k),
     );
     resp.clicked()
 }
@@ -13559,7 +11172,7 @@ fn soft_button(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> 
     if !primary || !enabled {
         p.rect_stroke(rect, 9.0, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
     }
-    p.galley(
+    p.galley_with_override_text_color(
         egui::pos2(
             rect.center().x - g.size().x * 0.5,
             rect.center().y - g.size().y * 0.5,
@@ -13668,7 +11281,7 @@ impl App {
     }
 
     fn motion_factor(&self) -> f32 {
-        if !self.prefs.motion {
+        if !self.motion_enabled() {
             return 0.0;
         }
         match self.prefs.motion_style.as_str() {
@@ -13856,9 +11469,10 @@ impl App {
                 0.5 + 0.5 * (phase * 0.8).sin()
             };
             let am = aura_mult.clamp(0.2, 1.8);
-            p.circle_filled(c, size * 0.62, alpha(tint, (10.0 * am * (0.6 + 0.4 * pulse)) as u8));
-            p.circle_filled(c, size * 0.52, alpha(tint, (18.0 * am * (0.7 + 0.3 * pulse)) as u8));
-            p.circle_filled(c, size * 0.42, alpha(tint, (26.0 * am) as u8));
+            for j in 0..18 {
+                let k=j as f32/18.;
+                p.circle_filled(c, size * (0.26 + 0.54*k), alpha(tint, ((1.-k)*am*(5.+pulse)) as u8));
+            }
         }
         if let Some(tex) = self.star_texture(color_id) {
             if tilt.abs() < 0.001 {
@@ -14054,7 +11668,13 @@ impl App {
     }
 
     fn render_star_pet(&mut self, ctx: &egui::Context) {
-        if !self.prefs.star {
+        if !self.prefs.star
+            || self.work.focus
+            || self.nav_page != NavPage::Home
+            || self.context_open
+            || self.sidebar_open
+            || self.about_pop
+        {
             self.star_flight = None;
             self.pet_at_hero = false;
             return;
@@ -14073,12 +11693,10 @@ impl App {
         }
         let screen = ctx.content_rect();
         let now = Instant::now();
-        let size = star_size_px(&self.prefs.star_size);
-        // The companion lives inside the workspace only: never on the LUMINA
-        // sidebar / rail, the top tab strip or the 49 px footer.
-        let nav_w = 56.0 + 160.0 * ease_in_out_cubic(self.nav_anim);
+        let size = star_size_px(&self.prefs.star_size) * 0.56;
+        let nav_w = self.nav_width();
         let top_h = 44.0_f32;
-        let bot_h = 49.0_f32;
+        let bot_h = 12.0_f32;
         let min_x = screen.left() + nav_w + 8.0;
         let max_x = (screen.right() - size - 8.0).max(min_x);
         let min_y = screen.top() + top_h + 8.0;
@@ -14106,6 +11724,14 @@ impl App {
         let corner_center = corner_home + egui::vec2(size * 0.5, size * 0.5);
         let hero_anchor = self.hero_star_anchor;
         let hero_mode = self.welcome_visible && hero_anchor.is_some();
+        if hero_mode && self.work.previous_anchor.is_none() && self.pet_pos.is_none() {
+            self.pet_at_hero = true;
+        }
+        if !self.motion_enabled() {
+            self.star_flight = None;
+            self.pet_flip_at = None;
+            self.pet_pop_at = None;
+        }
         // Debounce the fly-in so a single empty frame while a session loads
         // never yanks the star out of its corner.
         if hero_mode {
@@ -14126,7 +11752,9 @@ impl App {
                 let t = (now.duration_since(f.started).as_secs_f32() / f.dur).clamp(0.0, 1.0);
                 Self::star_flight_sample(f, t, hero_anchor, corner_center, size)
             } else if this.pet_at_hero {
-                hero_anchor.unwrap_or((corner_center, size))
+                hero_anchor
+                    .or(this.work.previous_anchor)
+                    .unwrap_or((corner_center, size))
             } else {
                 (corner_center, size)
             }
@@ -14135,14 +11763,14 @@ impl App {
         // ---- Mode transitions: take off towards the hero orbit / corner home.
         if hero_ready && !self.pet_at_hero {
             let (c, s) = sample(self, now);
-            self.star_flight = if self.prefs.motion {
+            self.star_flight = if self.motion_enabled() {
                 self.play_sfx(crate::sound::Sfx::Fly);
                 Some(StarFlight {
                     from: c,
                     from_size: s,
                     to_hero: true,
                     started: now,
-                    dur: 0.88,
+                    dur: 0.50,
                     lift: 1.0,
                 })
             } else {
@@ -14156,14 +11784,14 @@ impl App {
             ctx.request_repaint();
         } else if !hero_mode && self.pet_at_hero {
             let (c, s) = sample(self, now);
-            self.star_flight = if self.prefs.motion {
+            self.star_flight = if self.motion_enabled() {
                 self.play_sfx(crate::sound::Sfx::Fly);
                 Some(StarFlight {
                     from: c,
                     from_size: s,
                     to_hero: false,
                     started: now,
-                    dur: 0.80,
+                    dur: 0.46,
                     lift: 1.0,
                 })
             } else {
@@ -14185,8 +11813,10 @@ impl App {
         }
         let blink = self.pet_blink_active(now);
         let pointer = ctx.input(|i| i.pointer.hover_pos());
-        let anim_phase = if self.prefs.motion {
-            ctx.input(|i| i.time) as f32 * 1.5 * self.motion_factor()
+        let anim_phase = if self.motion_enabled() {
+            ctx.input(|i| i.time) as f32
+                * 1.5
+                * self.motion_factor()
                 * match self.prefs.star_personality.as_str() {
                     "chill" => 0.65,
                     "dramatic" => 1.35,
@@ -14207,28 +11837,19 @@ impl App {
         if let Some(f) = self.star_flight {
             let raw = now.duration_since(f.started).as_secs_f32() / f.dur;
             if raw < 1.0 {
-                let (fc, fs) =
-                    Self::star_flight_sample(&f, raw, hero_anchor, corner_center, size);
+                let (fc, fs) = Self::star_flight_sample(&f, raw, hero_anchor, corner_center, size);
                 let dest_x = if f.to_hero {
                     hero_anchor.map(|(p, _)| p.x).unwrap_or(corner_center.x)
                 } else {
                     corner_center.x
                 };
-                let tilt_f = (dest_x - f.from.x).signum()
-                    * 0.24
-                    * (std::f32::consts::PI * raw).sin();
+                let tilt_f = (dest_x - f.from.x).signum() * 0.24 * (std::f32::consts::PI * raw).sin();
                 let mut trail: Vec<(egui::Pos2, f32, Color32)> = Vec::with_capacity(6);
                 let trail_col = mix(accent(), Color32::WHITE, 0.45);
                 for k in 1..=6 {
                     let tk = raw - 0.034 * k as f32;
                     if tk > 0.0 {
-                        let (tc, ts) = Self::star_flight_sample(
-                            &f,
-                            tk,
-                            hero_anchor,
-                            corner_center,
-                            size,
-                        );
+                        let (tc, ts) = Self::star_flight_sample(&f, tk, hero_anchor, corner_center, size);
                         let fade = (1.0 - k as f32 / 7.0).clamp(0.0, 1.0);
                         trail.push((
                             tc + egui::vec2(0.0, -ts * 0.04),
@@ -14276,7 +11897,7 @@ impl App {
         // ---- Star resting at the heart of the welcome orbit.
         if self.pet_at_hero {
             if let Some((hc, hs)) = hero_anchor {
-                let bloom_a = if self.prefs.motion {
+                let bloom_a = if self.motion_enabled() {
                     ease_out_cubic(self.welcome_anim)
                 } else {
                     1.0
@@ -14295,7 +11916,7 @@ impl App {
                     .unwrap_or(1.0);
                 let calm_phase = anim_phase * 0.55;
                 // Tiny breathing keeps the resting star alive without fidgeting.
-                let breathe = if self.prefs.motion {
+                let breathe = if self.motion_enabled() {
                     1.0 + 0.016 * (calm_phase * 1.15).sin()
                 } else {
                     1.0
@@ -14304,7 +11925,7 @@ impl App {
                 let eye_off = self.pet_eye_offset(pointer, hc, drawn);
                 // It rests slightly on its side and rocks very gently.
                 let tilt = -0.17
-                    + if self.prefs.motion {
+                    + if self.motion_enabled() {
                         (calm_phase * 0.5).sin() * 0.045
                     } else {
                         0.0
@@ -14348,9 +11969,6 @@ impl App {
                     true,
                 );
                 self.paint_pet_burst(ctx, hc, drawn, Instant::now());
-                if self.prefs.motion {
-                    ctx.request_repaint_after(Duration::from_millis(16));
-                }
             }
             return;
         }
@@ -14358,7 +11976,9 @@ impl App {
         // ---- Companion resting at its corner home (free pet behaviour).
         let mut pos = corner_home;
 
-        // ---- Wander scheduling and glide
+        if !self.motion_enabled() || self.busy || self.prefs.star_wander == "off" {
+            self.pet_wander = None;
+        }
         if self.pet_next_wander.is_none() {
             let delay = self.pet_wander_delay();
             self.pet_next_wander = Some(now + delay);
@@ -14393,10 +12013,7 @@ impl App {
                     egui::pos2(to.x, lift + (to.y - lift) * k)
                 }
             } else {
-                egui::pos2(
-                    from.x + (to.x - from.x) * s,
-                    from.y + (to.y - from.y) * s,
-                )
+                egui::pos2(from.x + (to.x - from.x) * s, from.y + (to.y - from.y) * s)
             };
             if u >= 1.0 {
                 self.pet_wander = None;
@@ -14408,6 +12025,8 @@ impl App {
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
         } else if !self.pet_dragging
+            && self.motion_enabled()
+            && !self.busy
             && self.prefs.star_wander != "off"
             && self.pet_next_wander.map(|t| now >= t).unwrap_or(false)
         {
@@ -14419,14 +12038,8 @@ impl App {
             let targets = [
                 egui::pos2(min_x, max_y),
                 egui::pos2(max_x, max_y),
-                egui::pos2(
-                    min_x + self.pet_rand() * 8.0,
-                    low_y + self.pet_rand() * 18.0,
-                ),
-                egui::pos2(
-                    max_x - self.pet_rand() * 8.0,
-                    low_y + self.pet_rand() * 18.0,
-                ),
+                egui::pos2(min_x + self.pet_rand() * 8.0, low_y + self.pet_rand() * 18.0),
+                egui::pos2(max_x - self.pet_rand() * 8.0, low_y + self.pet_rand() * 18.0),
             ];
             let idx = ((self.pet_rand() * targets.len() as f32) as usize) % targets.len();
             let to = dodge_composer(targets[idx]);
@@ -14446,7 +12059,12 @@ impl App {
         if now >= self.pet_next_idle {
             let d = 26000.0 + self.pet_rand() * 22000.0;
             self.pet_next_idle = now + Duration::from_millis(d as u64);
-            if !self.pet_dragging && self.pet_wander.is_none() && self.prefs.star_chattiness != "quiet" {
+            if !self.pet_dragging
+                && !self.busy
+                && self.input.is_empty()
+                && self.pet_wander.is_none()
+                && self.prefs.star_chattiness == "chatty"
+            {
                 self.pet_react("idle", true, 0.85, None);
             }
         }
@@ -14496,8 +12114,7 @@ impl App {
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(size, size), Sense::click_and_drag());
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click_and_drag());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::Grab);
                 let p = ui.painter().clone();
                 let tex_color = self.prefs.star_color.clone();
@@ -14513,7 +12130,7 @@ impl App {
                     blink,
                     aura_mult,
                     bob_amp,
-                    0.0,
+                    flip.unwrap_or(0.) * std::f32::consts::TAU,
                 );
                 resp
             });
@@ -14531,10 +12148,7 @@ impl App {
         if resp.dragged() {
             if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
                 let np = p - self.pet_pointer_off;
-                let clamped = dodge_composer(egui::pos2(
-                    np.x.clamp(min_x, max_x),
-                    np.y.clamp(min_y, max_y),
-                ));
+                let clamped = dodge_composer(egui::pos2(np.x.clamp(min_x, max_x), np.y.clamp(min_y, max_y)));
                 if (clamped - pos).length() > 1.0 {
                     self.pet_drag_moved = true;
                 }
@@ -14652,10 +12266,7 @@ impl App {
             (bx, by)
         } else {
             // Keep the bubble inside the workspace too — never on the sidebar.
-            let work_left = screen.left()
-                + 56.0
-                + 160.0 * ease_in_out_cubic(self.nav_anim)
-                + 6.0;
+            let work_left=screen.left()+self.nav_width()+6.;
             let bx = (anchor.x + size * 0.5 - bw * 0.5)
                 .clamp(work_left, (screen.right() - bw - 6.0).max(work_left));
             let mut by = anchor.y - bh - 6.0;
@@ -14702,7 +12313,7 @@ impl App {
                         ));
                     });
             });
-        if self.prefs.motion || age < 0.3 {
+        if self.motion_enabled() || age < 0.3 {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
     }
@@ -14715,7 +12326,7 @@ impl App {
             self.pet_burst_at = None;
             return;
         }
-        if !self.prefs.motion {
+        if !self.motion_enabled() {
             self.pet_burst_at = None;
             return;
         }
@@ -14782,6 +12393,7 @@ impl App {
     fn render_appearance_modal(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
         let mut close = false;
+        let mut hovered_theme = None;
         let e = ease_out_cubic(self.appear_anim);
         egui::Area::new(egui::Id::new("drx_appearance_backdrop"))
             .order(egui::Order::Middle)
@@ -14824,14 +12436,11 @@ impl App {
                         p.text(
                             egui::pos2(o.x + 26.0, o.y + 62.0),
                             Align2::LEFT_TOP,
-                            format!(
-                                "{} палитр: тёмные, светлые и OLED. Интерфейс, звёздочка и звуки обновляются сразу.",
-                                themes().len()
-                            ),
+                            "Наведите на тему для предпросмотра. Нажмите, чтобы сохранить.",
                             FontId::proportional(12.5),
                             text_muted(),
                         );
-                        let cur = format!("Активная тема: {}", active_theme_label());
+                        let cur = active_theme_label().to_string();
                         p.text(
                             egui::pos2(o.x + w - 68.0, o.y + 36.0),
                             Align2::RIGHT_CENTER,
@@ -14851,20 +12460,21 @@ impl App {
                             &p,
                             xr.center(),
                             Icon::Close,
-                            if xresp.hovered() { text_strong() } else { text_muted() },
+                            if xresp.hovered() {
+                                text_strong()
+                            } else {
+                                text_muted()
+                            },
                         );
-                        if xresp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        if xresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             close_btn = true;
                         }
 
                         let list = themes();
-                        let active = active_theme_id();
+                        let active = self.prefs.theme.as_str();
                         let gap = 12.0_f32;
                         let cw = 230.0_f32;
-                        let ch = 124.0_f32;
+                        let ch = 112.0_f32;
                         let grid_rect = egui::Rect::from_min_size(
                             egui::pos2(o.x + 26.0, o.y + 106.0),
                             egui::vec2(w - 40.0, h - 106.0 - 74.0),
@@ -14908,10 +12518,7 @@ impl App {
                                                     p.rect_stroke(
                                                         r,
                                                         14.0,
-                                                        Stroke::new(
-                                                            if sel { 1.8 } else { 1.0 },
-                                                            stroke_col,
-                                                        ),
+                                                        Stroke::new(if sel { 1.8 } else { 1.0 }, stroke_col),
                                                         egui::StrokeKind::Inside,
                                                     );
                                                     // Miniature interface preview in the theme's own tokens.
@@ -14995,25 +12602,11 @@ impl App {
                                                         FontId::proportional(11.0),
                                                         t.meta_gray,
                                                     );
-                                                    for (k, c) in
-                                                        [t.accent, t.success, t.warning, t.danger]
-                                                            .iter()
-                                                            .enumerate()
-                                                    {
-                                                        p.circle_filled(
-                                                            egui::pos2(
-                                                                r.left() + 17.5 + k as f32 * 13.0,
-                                                                r.bottom() - 13.0,
-                                                            ),
-                                                            3.5,
-                                                            *c,
-                                                        );
+                                                    if hov {
+                                                        hovered_theme = Some(i);
                                                     }
                                                     if sel {
-                                                        let cc = egui::pos2(
-                                                            r.right() - 20.0,
-                                                            r.top() + 20.0,
-                                                        );
+                                                        let cc = egui::pos2(r.right() - 20.0, r.top() + 20.0);
                                                         p.circle_filled(cc, 9.0, t.accent);
                                                         p.line_segment(
                                                             [
@@ -15032,7 +12625,6 @@ impl App {
                                                     }
                                                     if resp
                                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                        .on_hover_text(t.tagline)
                                                         .clicked()
                                                     {
                                                         pick = Some(i);
@@ -15048,20 +12640,14 @@ impl App {
                         // Footer
                         let fy = o.y + h - 62.0;
                         p.line_segment(
-                            [
-                                egui::pos2(o.x + 26.0, fy),
-                                egui::pos2(o.x + w - 26.0, fy),
-                            ],
+                            [egui::pos2(o.x + 26.0, fy), egui::pos2(o.x + w - 26.0, fy)],
                             Stroke::new(1.0, border()),
                         );
                         p.text(
                             egui::pos2(o.x + 26.0, o.y + h - 31.0),
                             Align2::LEFT_CENTER,
-                            format!(
-                                "Тема сохраняется автоматически · {}\\appearance.json",
-                                data_dir_display()
-                            ),
-                            FontId::proportional(10.5),
+                            format!("{} тем", themes().len()),
+                            FontId::proportional(11.5),
                             text_faint(),
                         );
                         let br = egui::Rect::from_min_size(
@@ -15073,24 +12659,19 @@ impl App {
                         p.rect_filled(br, 10.0, if bh { accent_hover() } else { accent() });
                         let g = p.layout_no_wrap("Готово".to_string(), font_semibold(12.0), on_accent());
                         p.galley(
-                            egui::pos2(
-                                br.center().x - g.size().x * 0.5,
-                                br.center().y - g.size().y * 0.5,
-                            ),
+                            egui::pos2(br.center().x - g.size().x * 0.5, br.center().y - g.size().y * 0.5),
                             g,
                             on_accent(),
                         );
-                        if bresp
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
+                        if bresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             close = true;
                         }
                     });
             });
+        let closing = close || close_btn || ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if let Some(i) = pick {
             let t = &themes()[i];
-            if t.id != active_theme_id() {
+            if t.id != self.prefs.theme {
                 let label = t.label.to_string();
                 set_theme(t.id);
                 self.prefs.theme = t.id.to_string();
@@ -15103,7 +12684,27 @@ impl App {
                 }
             }
         }
-        if close || close_btn || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if closing || hovered_theme.is_none() || pick.is_some() {
+            self.work.preview = None;
+            if active_theme_id() != self.prefs.theme {
+                set_theme(&self.prefs.theme);
+                self.theme_changed = true;
+            }
+        } else if let Some(i) = hovered_theme {
+            if self.work.preview.map(|v| v.0) != Some(i) {
+                self.work.preview = Some((i, Instant::now()));
+            }
+            if self
+                .work
+                .preview
+                .is_some_and(|(_, at)| at.elapsed() >= Duration::from_millis(280))
+                && themes()[i].id != active_theme_id()
+            {
+                set_theme(themes()[i].id);
+                self.theme_changed = true;
+            }
+        }
+        if closing {
             if self.appearance_open {
                 self.play_sfx(crate::sound::Sfx::Close);
             }
@@ -15124,7 +12725,7 @@ impl App {
         let mut install = false;
         egui::Area::new(egui::Id::new("drx_about_pop"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::LEFT_BOTTOM, [14.0, -58.0 + (1.0 - e) * 8.0])
+            .anchor(Align2::CENTER_CENTER, [0.0,(1.0 - e) * 8.0])
             .show(ctx, |ui| {
                 ui.set_opacity(e);
                 egui::Frame::NONE
@@ -15153,7 +12754,7 @@ impl App {
                                 ui.label(RichText::new("DR1XXCode").size(15.0).strong().color(text_strong()));
                                 ui.label(
                                     RichText::new(format!(
-                                        "Версия {} · канал v2 beta",
+                                        "LUMINA · версия {}",
                                         crate::updater::APP_VERSION
                                     ))
                                     .size(11.0)
@@ -15164,7 +12765,7 @@ impl App {
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new(
-                                "Лёгкий нативный помощник для кода на Rust + egui: чат со свободными моделями, контекст и Usage Shield с WARP.",
+                                "Клиент OpenCode для работы над проектами, кодом и документами.",
                             )
                             .size(12.0)
                             .color(text_muted()),
@@ -15271,12 +12872,12 @@ impl App {
         }
     }
 
-    /// "Звёздочка, звуки и анимация" — full settings dialog with the star art
+    /// "Звёздочка" — full settings dialog with the star art
     /// and all options extracted from Shield Protocol 2.1.
     fn render_star_settings(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
         let w = 780.0_f32;
-        let h = 610.0_f32;
+
         let e = ease_out_cubic(self.star_pop_anim);
         let mut close = false;
         egui::Area::new(egui::Id::new("drx_star_backdrop"))
@@ -15296,7 +12897,7 @@ impl App {
         let mut reset = false;
         let mut pick_color: Option<usize> = None;
         let mut test_sound = false;
-        let mut hut_return = false;
+
         let mut say_text: Option<String> = None;
         let mut hex_input = if self.prefs.star_color == "custom" && !self.star_hex_input.is_empty()
         {
@@ -15307,7 +12908,7 @@ impl App {
         let mut hsv_state = self.star_custom_hsv.unwrap_or_else(|| {
             hsv_from_hex(&self.prefs.star_custom_color)
         });
-        let phase = if self.prefs.motion {
+        let phase = if self.motion_enabled() {
             ctx.input(|i| i.time) as f32 * 1.5 * self.motion_factor()
         } else {
             0.0
@@ -15337,7 +12938,7 @@ impl App {
                         p.text(
                             egui::pos2(o.x + 26.0, o.y + 24.0),
                             Align2::LEFT_TOP,
-                            "Звёздочка, звуки и анимация",
+                            "Звёздочка",
                             font_semibold(21.0),
                             text_strong(),
                         );
@@ -15589,7 +13190,7 @@ impl App {
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
                                                             "Учитывать уменьшение движения",
-                                                            "Следовать системной настройке уменьшения движения Windows / macOS / Linux и не перегружать звёздочку анимацией.",
+                                                            "На Windows отключать эффекты, когда в системе выключена анимация.",
                                                             74.0,
                                                         );
                                                         if star_draw_switch(ui, &p, ctrl, "mo_respect", np.motion_respect) {
@@ -15949,47 +13550,47 @@ impl App {
                                                         if star_draw_switch(ui, &p, ctrl, "pet_mood", np.star_mood_glow) {
                                                             np.star_mood_glow = !np.star_mood_glow;
                                                         }
-                                                        let (_, ctrl, p) = star_setting_row(
-                                                            ui, rw,
-                                                            "Сезонные эффекты",
-                                                            "Зимние снежинки, сердечки к 14 февраля, тыква на Хэллоуин.",
-                                                            74.0,
-                                                        );
-                                                        if star_draw_switch(ui, &p, ctrl, "pet_seasonal", np.star_seasonal) {
-                                                            np.star_seasonal = !np.star_seasonal;
-                                                        }
-                                                        let (_, ctrl, p) = star_setting_row(
-                                                            ui, rw,
-                                                            "Снег копится",
-                                                            "Зимой снег постепенно копится на полу, нижней панели и на самой звёздочке. Кликни по звёздочке, чтобы попросить её убрать снег.",
-                                                            74.0,
-                                                        );
-                                                        if star_draw_switch(ui, &p, ctrl, "pet_snowpile", np.star_snow_pile) {
-                                                            np.star_snow_pile = !np.star_snow_pile;
-                                                        }
-                                                        let (_, ctrl, p) = star_setting_row(
-                                                            ui, rw,
-                                                            "Сама надевает новогоднюю шапку",
-                                                            "В новогоднее время (25 декабря – 3 января) с неба падает шапка Санты, и звёздочка бежит её надевать.",
-                                                            74.0,
-                                                        );
-                                                        if star_draw_switch(ui, &p, ctrl, "pet_hat", np.star_hat_auto) {
-                                                            np.star_hat_auto = !np.star_hat_auto;
-                                                        }
-                                                        let (_, ctrl, p) = star_setting_row(
-                                                            ui, rw,
-                                                            "Шалаш из блоков",
-                                                            "Перетащи блоки-пилюли с нижней панели к звёздочке — и у неё появится шалаш. Кнопка возвращает все блоки на место.",
-                                                            166.0,
-                                                        );
-                                                        let brect = egui::Rect::from_min_size(
-                                                            egui::pos2(ctrl.right() - 158.0, ctrl.center().y - 14.0),
-                                                            egui::vec2(158.0, 28.0),
-                                                        );
-                                                        if star_draw_button(ui, brect, "pet_hut", "Вернуть все блоки", false) {
-                                                            hut_return = true;
-                                                        }
-                                                        let _ = &p;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
                                                     }
                                                 }
                                                 ui.add_space(16.0);
@@ -16089,9 +13690,9 @@ impl App {
                 }
                 say_text = Some("Настраиваешь атмосферу? Мне нравится.".to_string());
             }
-            if hut_return {
-                self.show_toast("Все блоки уже на месте".to_string());
-            }
+
+
+
             if np != self.prefs {
                 let color_changed = np.star_color != self.prefs.star_color
                     || np.star_custom_color != self.prefs.star_custom_color;
@@ -16140,7 +13741,7 @@ impl App {
         let mut open_chat = false;
         let mut reset = false;
         let t = ctx.input(|i| i.time) as f32;
-        let phase = if self.prefs.motion { t * 1.5 } else { 0.0 };
+        let phase = if self.motion_enabled() { t * 1.5 } else { 0.0 };
         let prefs = self.prefs.clone();
         let star_tint = star_color_tint(&prefs.star_color);
         egui::Area::new(egui::Id::new("drx_star_pop"))
@@ -16402,8 +14003,8 @@ impl App {
         let mut send_text: Option<String> = None;
         let mut close = false;
         let t = ctx.input(|i| i.time) as f32;
-        let phase = if self.prefs.motion { t * 1.6 * self.motion_factor() } else { 0.0 };
-        let motion = self.prefs.motion;
+        let phase = if self.motion_enabled() { t * 1.6 * self.motion_factor() } else { 0.0 };
+        let motion = self.motion_enabled();
         let e = ease_out_cubic(self.star_chat_anim);
         let star_color_id = self.prefs.star_color.clone();
         let star_handle = self.star_texture(&star_color_id).cloned();
@@ -16639,6 +14240,7 @@ impl App {
     // -----------------------------------------------------------------------
 
     fn toggle_palette(&mut self) {
+        self.work.settings=false;
         if self.palette_open {
             self.palette_open = false;
             self.play_sfx(crate::sound::Sfx::Close);
@@ -16673,6 +14275,16 @@ impl App {
             About,
             ToggleNav,
             SelectSession(String),
+            Settings,
+            Tabs,
+            Focus,
+            Reasoning,
+            Model,
+            Provider,
+            Sound,
+            Motion,
+            History,
+            Prompt(usize),
         }
         let screen = ctx.content_rect();
         let e = ease_out_cubic(self.palette_anim);
@@ -16704,7 +14316,8 @@ impl App {
             if q.is_empty() {
                 return true;
             }
-            q.split_whitespace().all(|part| text.to_lowercase().contains(part))
+            q.split_whitespace()
+                .all(|part| text.to_lowercase().contains(part))
         };
         let mut rows: Vec<(PalAct, String, String, Icon)> = Vec::new();
         let cur_theme = active_theme_label().to_string();
@@ -16712,23 +14325,18 @@ impl App {
             let list = themes();
             list[(active_theme_index() + 1) % list.len()].label.to_string()
         };
-        let commands: Vec<(PalAct, &str, String, Icon)> = vec![
-            (
-                PalAct::NewChat,
-                "Новый чат",
-                "Создать чистый диалог".to_string(),
-                Icon::Plus,
-            ),
+        let mut commands: Vec<(PalAct, &str, String, Icon)> = vec![
+            (PalAct::NewChat, "Новый чат", "Ctrl + N".to_string(), Icon::Plus),
             (
                 PalAct::Page(NavPage::Home),
                 "Главная",
-                "Рабочий стол LUMINA".to_string(),
+                "Вернуться в чат".to_string(),
                 Icon::Home,
             ),
             (
                 PalAct::Page(NavPage::Agents),
                 "Агенты",
-                "Команда и параллельные задачи".to_string(),
+                "Build и последние задачи".to_string(),
                 Icon::Bot,
             ),
             (
@@ -16740,7 +14348,7 @@ impl App {
             (
                 PalAct::Page(NavPage::Skills),
                 "Навыки",
-                "Возможности и подсказки".to_string(),
+                "Шаблоны запросов".to_string(),
                 Icon::Sparkles,
             ),
             (
@@ -16763,8 +14371,8 @@ impl App {
             ),
             (
                 PalAct::StarSettings,
-                "Звёздочка, звуки и анимация",
-                "Настройки компаньона".to_string(),
+                "Звёздочка",
+                "Цвет, размер и поведение".to_string(),
                 Icon::Star,
             ),
             (
@@ -16786,12 +14394,100 @@ impl App {
                 Icon::PanelLeft,
             ),
         ];
+        if self.work.settings {
+            commands.retain(|(act, _, _, _)| {
+                matches!(
+                    act,
+                    PalAct::Appearance | PalAct::StarSettings | PalAct::About | PalAct::Warp | PalAct::StarChat
+                )
+            });
+        } else {
+            commands.insert(
+                1,
+                (PalAct::Settings, "Настройки", "Ctrl + ,".into(), Icon::Settings),
+            );
+            commands.insert(
+                2,
+                (
+                    PalAct::History,
+                    "Все чаты",
+                    "История и проекты".into(),
+                    Icon::Chat,
+                ),
+            );
+            for (idx, (label, desc, _)) in SUGGESTIONS.iter().enumerate() {
+                commands.push((
+                    PalAct::Prompt(idx),
+                    label,
+                    format!("Подсказка · {desc}"),
+                    suggestion_icon(idx),
+                ));
+            }
+        }
+        commands.extend([
+            (
+                PalAct::Sound,
+                "Звуки",
+                "Громкость и набор звуков".into(),
+                Icon::Settings,
+            ),
+            (
+                PalAct::Motion,
+                "Анимация",
+                "Движение интерфейса".into(),
+                Icon::Sparkles,
+            ),
+            (
+                PalAct::Model,
+                "Выбор модели",
+                "Избранные и недавние".into(),
+                Icon::Bot,
+            ),
+            (
+                PalAct::Provider,
+                "Подключить провайдера",
+                "OpenAI-совместимый сервер".into(),
+                Icon::Plus,
+            ),
+            (
+                PalAct::Focus,
+                if self.work.focus {
+                    "Выйти из режима концентрации"
+                } else {
+                    "Режим концентрации"
+                },
+                "F11".into(),
+                Icon::Focus,
+            ),
+            (
+                PalAct::Tabs,
+                "Верхние вкладки",
+                if self.work.tabs {
+                    "Включены"
+                } else {
+                    "Выключены"
+                }
+                .into(),
+                Icon::PanelLeft,
+            ),
+            (
+                PalAct::Reasoning,
+                "Блоки размышлений",
+                if self.work.hide_reasoning {
+                    "Скрыты"
+                } else {
+                    "Видны"
+                }
+                .into(),
+                Icon::Eye,
+            ),
+        ]);
         for (act, label, sub, icon) in commands {
             if matches(label) || matches(&sub) {
                 rows.push((act, label.to_string(), sub, icon));
             }
         }
-        for sess in &self.sessions {
+        for sess in self.sessions.iter().filter(|_| !self.work.settings) {
             let title = if sess.title.trim().is_empty() {
                 "Без названия".to_string()
             } else {
@@ -16820,6 +14516,7 @@ impl App {
             )
         });
         if k_esc {
+            self.focus_composer = true;
             self.palette_open = false;
             self.play_sfx(crate::sound::Sfx::Close);
             return;
@@ -16875,9 +14572,13 @@ impl App {
                                             .frame(egui::Frame::NONE)
                                             .margin(egui::Margin::ZERO)
                                             .hint_text(
-                                                RichText::new("Поиск команд и чатов…")
-                                                    .size(14.0)
-                                                    .color(text_faint()),
+                                                RichText::new(if self.work.settings {
+                                                    "Поиск по настройкам"
+                                                } else {
+                                                    "Поиск команд и чатов…"
+                                                })
+                                                .size(14.0)
+                                                .color(text_faint()),
                                             )
                                             .desired_width(te_rect.width())
                                             .font(FontId::new(14.0, FontFamily::Proportional))
@@ -16895,12 +14596,7 @@ impl App {
                             egui::vec2(46.0, 22.0),
                         );
                         p.rect_filled(chip, 6.0, card());
-                        p.rect_stroke(
-                            chip,
-                            6.0,
-                            Stroke::new(1.0, border()),
-                            egui::StrokeKind::Inside,
-                        );
+                        p.rect_stroke(chip, 6.0, Stroke::new(1.0, border()), egui::StrokeKind::Inside);
                         p.text(
                             chip.center(),
                             Align2::CENTER_CENTER,
@@ -16916,6 +14612,8 @@ impl App {
                             Stroke::new(1.0, border()),
                         );
                         // ---- Results
+                        ui.advance_cursor_after_rect(sr);
+                        ui.add_space(6.);
                         egui::ScrollArea::vertical()
                             .id_salt("drx_palette_scroll")
                             .max_height(346.0)
@@ -16923,8 +14621,7 @@ impl App {
                             .show(ui, |ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                                 if rows.is_empty() {
-                                    let (er, _) =
-                                        ui.allocate_exact_size(egui::vec2(w, 96.0), Sense::hover());
+                                    let (er, _) = ui.allocate_exact_size(egui::vec2(w, 96.0), Sense::hover());
                                     ui.painter().text(
                                         er.center(),
                                         Align2::CENTER_CENTER,
@@ -16934,8 +14631,8 @@ impl App {
                                     );
                                 }
                                 for (i, (act, label, sub, icon)) in rows.iter().enumerate() {
-                                    let (rr, resp) = ui
-                                        .allocate_exact_size(egui::vec2(w - 16.0, 42.0), Sense::click());
+                                    let (rr, resp) =
+                                        ui.allocate_exact_size(egui::vec2(w - 16.0, 42.0), Sense::click());
                                     let rr = rr.translate(egui::vec2(8.0, 0.0));
                                     let rp = ui.painter();
                                     let selected = i == self.palette_idx;
@@ -16958,18 +14655,21 @@ impl App {
                                         *icon,
                                         if selected { accent() } else { text_muted() },
                                     );
-                                    let lg = rp.layout_no_wrap(
-                                        label.clone(),
-                                        if selected {
-                                            font_semibold(13.0)
-                                        } else {
-                                            FontId::new(13.0, FontFamily::Proportional)
-                                        },
-                                        text_strong(),
-                                    );
-                                    rp.galley(
-                                        egui::pos2(rr.left() + 46.0, rr.center().y - lg.size().y * 0.5),
-                                        lg,
+                                    if selected && (k_up || k_down) {
+                                        resp.scroll_to_me(None);
+                                    }
+                                    let mut label_area = rr;
+                                    label_area.min.x += 46.;
+                                    label_area.max.x -= if matches!(act, PalAct::SelectSession(_)) {
+                                        112.
+                                    } else {
+                                        260.
+                                    };
+                                    workspace::line(
+                                        rp,
+                                        label_area,
+                                        label,
+                                        FontId::proportional(13.),
                                         text_strong(),
                                     );
                                     let sg = rp.layout_no_wrap(
@@ -17026,6 +14726,28 @@ impl App {
             self.palette_open = false;
             match act {
                 PalAct::NewChat => self.new_chat(),
+                PalAct::Settings => self.settings(),
+                PalAct::Sound | PalAct::Motion => {
+                    self.star_tab = if matches!(act, PalAct::Sound) { 1 } else { 2 };
+                    self.star_pop = true;
+                }
+                PalAct::History => self.sidebar_open = true,
+                PalAct::Focus => self.toggle_focus(),
+                PalAct::Tabs => {
+                    self.work.tabs = !self.work.tabs;
+                    self.work.save();
+                }
+                PalAct::Reasoning => {
+                    self.work.hide_reasoning = !self.work.hide_reasoning;
+                    self.work.save();
+                }
+                PalAct::Model => self.open_model_picker(),
+                PalAct::Provider => self.open_provider_dialog(),
+                PalAct::Prompt(i) => {
+                    self.go_page(NavPage::Home);
+                    self.input.insert_str(0, SUGGESTIONS[i].2);
+                    self.focus_composer = true;
+                }
                 PalAct::Page(p) => self.go_page(p),
                 PalAct::Appearance => {
                     self.appearance_open = true;
@@ -17062,8 +14784,7 @@ impl App {
                 PalAct::StarChat => {
                     self.star_chat_open = true;
                     if self.star_chat_msgs.is_empty() {
-                        self.star_chat_msgs
-                            .push((false, star_greeting().to_string()));
+                        self.star_chat_msgs.push((false, star_greeting().to_string()));
                     }
                     self.play_sfx(crate::sound::Sfx::Open);
                 }
@@ -17089,343 +14810,7 @@ impl App {
         }
     }
 
-    fn render_welcome(&mut self, ui: &mut egui::Ui, t: f32, anim: bool) {
-        let w = ui.available_width();
-        let phase = if anim { t * 1.15 * self.motion_factor() } else { 0.0 };
-        // Welcome bloom: the whole hero eases in (opacity, ring growth, slide-up).
-        let bloom = if anim {
-            ease_out_cubic(self.welcome_anim)
-        } else {
-            1.0
-        };
-        ui.set_opacity(0.3 + 0.7 * bloom);
-        let star_tint =
-            star_color_tint_c(&self.prefs.star_color, &self.prefs.star_custom_color);
-        let win_h = ui.ctx().content_rect().height();
-        let hero_h = (win_h * 0.29).clamp(196.0, 268.0);
-        let (hero, _) = ui.allocate_exact_size(egui::vec2(w, hero_h), Sense::hover());
-        let p = ui.painter().clone();
-        let c = egui::pos2(hero.center().x, hero.top() + hero_h * 0.33);
-        let ring_r = (hero_h * 0.30).clamp(52.0, 90.0) * (0.84 + 0.16 * bloom);
-        let pointer = ui.input(|i| i.pointer.hover_pos());
 
-        // ---- Lumina ambient glow ----
-        let breath = if anim {
-            (t * 0.55).sin() * 0.5 + 0.5
-        } else {
-            0.4
-        };
-        p.circle_filled(c, ring_r * 1.62, alpha(star_tint, (5.0 + 3.0 * breath) as u8));
-        p.circle_filled(c, ring_r * 1.08, alpha(star_tint, (9.0 + 4.0 * breath) as u8));
-
-        // ---- Lumina particle orbit ----
-        let light_ui = is_light();
-        let lumi = mix(accent(), Color32::WHITE, if light_ui { 0.14 } else { 0.4 });
-        let ell = 0.80_f32;
-
-        // Orbit guide rings: whisper-thin ellipses that give the dust structure.
-        let guide = mix(accent(), Color32::WHITE, if light_ui { 0.05 } else { 0.3 });
-        let guide_k = if light_ui { 1.9 } else { 1.0 };
-        for (rr, ga) in [(0.64_f32, 15.0_f32), (1.0, 24.0), (1.26, 10.0)] {
-            let pts: Vec<egui::Pos2> = (0..=72)
-                .map(|i| {
-                    let an = i as f32 / 72.0 * std::f32::consts::TAU;
-                    egui::pos2(
-                        c.x + an.cos() * ring_r * rr,
-                        c.y + an.sin() * ring_r * rr * ell,
-                    )
-                })
-                .collect();
-            p.add(egui::Shape::line(
-                pts,
-                Stroke::new(1.0, alpha(guide, (ga * bloom * guide_k) as u8)),
-            ));
-        }
-        // Travelling comet: a bright head with a fading tail sweeping the main ring.
-        {
-            let comet_a = if anim { phase * 0.85 } else { 0.65 };
-            let tail_n = 26;
-            let mut prev: Option<egui::Pos2> = None;
-            for k in 0..=tail_n {
-                let f = k as f32 / tail_n as f32;
-                let an = comet_a - (1.0 - f) * 0.78;
-                let pt = egui::pos2(c.x + an.cos() * ring_r, c.y + an.sin() * ring_r * ell);
-                if let Some(pp) = prev {
-                    let al = (f.powf(1.7) * 130.0 * bloom) as u8;
-                    p.line_segment([pp, pt], Stroke::new(1.0 + 0.9 * f, alpha(lumi, al)));
-                }
-                prev = Some(pt);
-            }
-            if let Some(head) = prev {
-                p.circle_filled(head, 5.5, alpha(accent(), (26.0 * bloom) as u8));
-                p.circle_filled(head, 2.3, alpha(lumi, (205.0 * bloom) as u8));
-            }
-        }
-
-        let n_ring: u32 = if anim { 420 } else { 300 };
-        let golden = 2.399_963_2_f32;
-        let spin = if anim { phase * 0.55 } else { 0.0 };
-        let mut anchors: Vec<(egui::Pos2, f32)> = Vec::new();
-        for i in 0..n_ring {
-            let fi = i as f32;
-            let h1 = hash01(i.wrapping_mul(3).wrapping_add(1));
-            let h2 = hash01(i.wrapping_mul(7).wrapping_add(5));
-            let h3 = hash01(i.wrapping_mul(11).wrapping_add(9));
-            let a = fi * golden + h2 * 0.9 + spin;
-            // Soft band around the ring; every 9th particle is dust further out.
-            let band = (h1 - 0.5) * 2.0;
-            let mut r = ring_r + (band + band * band * band * 0.7) * ring_r * 0.24;
-            if i % 9 == 0 {
-                r = ring_r * (1.32 + h3 * 0.62);
-            }
-            let mut pos = egui::pos2(c.x + a.cos() * r, c.y + a.sin() * r * ell);
-            if anim {
-                if let Some(pt) = pointer {
-                    let d = pos - pt;
-                    let dl = d.length();
-                    if dl < 82.0 && dl > 0.5 {
-                        let push = (82.0 - dl) / 82.0;
-                        pos += d / dl * push * push * 10.0;
-                    }
-                }
-            }
-            let depth = (a.sin() + 1.0) * 0.5;
-            let wave = if anim {
-                (a * 3.0 - t * 1.25 + h3 * 6.0).sin() * 0.5 + 0.5
-            } else {
-                0.45
-            };
-            let tw = if anim {
-                ((phase * 2.2 + h1 * 5.0).sin() * 0.5 + 0.5).max(0.0)
-            } else {
-                0.5
-            };
-            let mut af = (22.0 + 104.0 * h2)
-                * (0.45 + 0.55 * wave)
-                * (0.5 + 0.5 * depth)
-                * (0.68 + 0.42 * tw)
-                * if light_ui { 1.3 } else { 1.0 };
-            let mut size = 0.7 + 1.55 * h3 * (0.5 + 0.5 * depth);
-            if anim {
-                if let Some(pt) = pointer {
-                    let d = (pos - pt).length();
-                    if d < 72.0 {
-                        let k = 1.0 - d / 72.0;
-                        af = af.max(150.0 * k + 36.0);
-                        size += 0.75 * k;
-                    }
-                }
-            }
-            let col = if i % 5 == 0 {
-                alpha(lumi, af as u8)
-            } else {
-                alpha(accent(), af as u8)
-            };
-            if i % 43 == 7 {
-                anchors.push((pos, tw));
-            }
-            p.circle_filled(pos, size, col);
-        }
-
-        // ---- Star 2.0: constellation threads between a few orbit anchors
-        if anim {
-            for w in anchors.windows(2) {
-                let (a, ta) = w[0];
-                let (b, tb) = w[1];
-                let d = (b - a).length();
-                if d < ring_r * 1.3 && d > 4.0 {
-                    let pulse = ((t * 0.9 + ta * 3.0).sin() * 0.5 + 0.5) * 0.7 + 0.3;
-                    let line_col = alpha(mix(accent(), lumi, 0.45), (52.0 * pulse * bloom) as u8);
-                    p.line_segment([a, b], Stroke::new(0.8, line_col));
-                    p.circle_filled(
-                        a,
-                        1.5 + 0.9 * ta,
-                        alpha(lumi, ((110.0 + 110.0 * pulse) * bloom) as u8),
-                    );
-                    p.circle_filled(
-                        b,
-                        1.2 + 0.7 * tb,
-                        alpha(lumi, ((70.0 + 80.0 * pulse) * bloom) as u8),
-                    );
-                }
-            }
-        }
-
-        // ---- Star 2.0: an occasional shooting star streaking across the hero
-        if anim {
-            let pass = t / 8.5;
-            let cyc = pass.fract();
-            if cyc < 0.22 {
-                let u = cyc / 0.22;
-                let fade = (std::f32::consts::PI * u).sin();
-                let dir = if (pass.floor() as i64) % 2 == 0 { 1.0 } else { -1.0 };
-                let x0 = c.x - dir * ring_r * 1.75;
-                let y0 = c.y - ring_r * 0.9;
-                let head = egui::pos2(
-                    x0 + dir * ring_r * 3.5 * u,
-                    y0 + ring_r * 0.95 * u,
-                );
-                let tail = egui::pos2(head.x - dir * ring_r * 0.8, head.y - ring_r * 0.22);
-                let n_seg = 10;
-                let mut prev_pt = tail;
-                for k in 1..=n_seg {
-                    let f = k as f32 / n_seg as f32;
-                    let pt = tail + (head - tail) * f;
-                    let al = (f.powf(1.6) * 200.0 * fade * bloom) as u8;
-                    p.line_segment([prev_pt, pt], Stroke::new(0.8 + 1.5 * f, alpha(lumi, al)));
-                    prev_pt = pt;
-                }
-                paint_sparkle(
-                    &p,
-                    head,
-                    5.5 * (0.6 + 0.4 * fade),
-                    alpha(mix(accent(), Color32::WHITE, 0.3), (225.0 * fade * bloom) as u8),
-                );
-            }
-        }
-
-        // ---- LUMINA star at the heart of the orbit ----
-        // With the companion enabled, the companion itself rests here (drawn
-        // by render_star_pet in the foreground): calm, slightly on its side,
-        // with the aura behind it. Otherwise the vector sigil fills the heart.
-        let sigil_r = (ring_r * 0.56).clamp(24.0, 52.0);
-        if self.prefs.star {
-            let pet_size = (ring_r * 1.30).clamp(62.0, 112.0);
-            paint_lumina_aura(
-                &p,
-                c,
-                pet_size * 0.46,
-                phase,
-                anim,
-                accent(),
-                star_tint,
-            );
-            self.hero_star_anchor = Some((c, pet_size));
-            self.welcome_visible = true;
-        } else {
-            paint_lumina_star(&p, c, sigil_r, phase, anim, accent(), star_tint);
-        }
-
-        // ---- Orbiting sparkles ----
-        for (i, (ang, rad, r)) in [
-            (0.6_f32, 1.18_f32, 4.2_f32),
-            (2.5, 1.28, 3.0),
-            (4.4, 1.12, 3.6),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let a = *ang
-                + if anim {
-                    phase * 0.18 * if i % 2 == 0 { 1.0 } else { -1.0 }
-                } else {
-                    0.0
-                };
-            let tw = if anim {
-                0.4 + 0.6 * (t * 1.1 + i as f32 * 2.1).sin().abs()
-            } else {
-                0.65
-            };
-            let pos = egui::pos2(
-                c.x + a.cos() * ring_r * rad,
-                c.y + a.sin() * ring_r * rad * ell,
-            );
-            paint_sparkle(
-                &p,
-                pos,
-                *r * (0.7 + 0.3 * tw),
-                alpha(lumi, (60.0 + 150.0 * tw) as u8),
-            );
-        }
-
-        // ---- Copy block under the orbit ----
-        let text_y = c.y + ring_r * 0.80 + 11.0 + (1.0 - bloom) * 10.0;
-        let over = format!("LUMINA · v{}", crate::updater::APP_VERSION);
-        let g_over = p.layout_no_wrap(over, FontId::proportional(10.5), text_faint());
-        p.galley(
-            egui::pos2(hero.center().x - g_over.size().x * 0.5, text_y),
-            g_over,
-            text_faint(),
-        );
-        let title_size = 21.0 + (hero_h - 196.0).clamp(0.0, 72.0) * 0.05;
-        let g_title = p.layout_no_wrap("С чего начнём?".to_string(), font_semibold(title_size), text_strong());
-        p.galley(
-            egui::pos2(hero.center().x - g_title.size().x * 0.5, text_y + 14.0),
-            g_title,
-            text_strong(),
-        );
-        let sub = "Опишите задачу или выберите подсказку ниже — DR1XXCode поможет с кодом, текстом и вопросами.";
-        let sub_w = (w - 60.0).clamp(320.0, 720.0);
-        let g_sub = p.layout(sub.to_string(), FontId::proportional(12.2), text_muted(), sub_w);
-        p.galley(
-            egui::pos2(hero.center().x - g_sub.size().x * 0.5, text_y + 44.0),
-            g_sub,
-            text_muted(),
-        );
-
-        // ---- Suggestion cards ----
-        ui.add_space(4.0);
-        let gap = 8.0;
-        let cw = ((w - gap) * 0.5).floor();
-        let ch = 52.0_f32;
-        for row in 0..2 {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for col in 0..2 {
-                    let idx = row * 2 + col;
-                    let (title, desc, prompt) = SUGGESTIONS[idx];
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(cw, ch), Sense::click());
-                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let hov = resp.hovered();
-                    let p = ui.painter();
-                    p.rect_filled(rect, 14.0, if hov { mix(card(), accent(), 0.085) } else { card() });
-                    p.rect_stroke(
-                        rect,
-                        14.0,
-                        Stroke::new(
-                            1.0,
-                            if hov { mix(border(), accent(), 0.6) } else { border() },
-                        ),
-                        egui::StrokeKind::Inside,
-                    );
-                    let ic = egui::Rect::from_min_size(
-                        egui::pos2(rect.left() + 12.0, rect.center().y - 15.0),
-                        egui::vec2(30.0, 30.0),
-                    );
-                    p.rect_filled(ic, 9.0, mix(card2(), accent(), if hov { 0.2 } else { 0.1 }));
-                    paint_icon(
-                        p,
-                        ic.center(),
-                        suggestion_icon(idx),
-                        if hov { accent() } else { text_muted() },
-                    );
-                    p.text(
-                        egui::pos2(ic.right() + 11.0, rect.center().y - 10.0),
-                        Align2::LEFT_CENTER,
-                        title,
-                        font_semibold(12.6),
-                        text_strong(),
-                    );
-                    p.text(
-                        egui::pos2(ic.right() + 11.0, rect.center().y + 8.0),
-                        Align2::LEFT_CENTER,
-                        desc,
-                        FontId::proportional(10.8),
-                        text_muted(),
-                    );
-                    if resp.clicked() {
-                        self.input = prompt.to_string();
-                        self.focus_composer = true;
-                        self.play_sfx(crate::sound::Sfx::Toggle);
-                    }
-                }
-            });
-            ui.add_space(gap);
-        }
-        if anim {
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -17744,27 +15129,6 @@ fn profile_initials(name: &str) -> String {
     }
 }
 
-/// Avatar fill: calm, readable hues that work on dark and light themes.
-fn profile_avatar_color(name: &str) -> Color32 {
-    const COLORS: &[(u8, u8, u8)] = &[
-        (0xd9, 0x77, 0x06),
-        (0xb4, 0x83, 0x09),
-        (0x08, 0x91, 0xb2),
-        (0x0f, 0x9d, 0x6e),
-        (0xdc, 0x26, 0x26),
-        (0xdb, 0x27, 0x77),
-        (0x4f, 0x46, 0xe5),
-        (0x7c, 0x3a, 0xed),
-        (0x64, 0x74, 0x8b),
-    ];
-    let mut h: u32 = 2_166_136_261;
-    for b in name.as_bytes() {
-        h ^= *b as u32;
-        h = h.wrapping_mul(16_777_619);
-    }
-    let (r, g, b) = COLORS[(h as usize) % COLORS.len()];
-    Color32::from_rgb(r, g, b)
-}
 
 fn fmt_group(n: u64) -> String {
     let digits = n.to_string();
@@ -17807,32 +15171,6 @@ fn fmt_tokens_total(n: u64) -> String {
     format!("{} млрд", fmt_dec_ru(v, digits))
 }
 
-/// Two-line compact form for the 56 px rail: ("2,28", "млрд").
-fn fmt_tokens_pair(n: u64) -> (String, &'static str) {
-    if n < 1_000 {
-        return (n.to_string(), "ток.");
-    }
-    if n < 1_000_000 {
-        let v = n as f64 / 1_000.0;
-        return (
-            fmt_dec_ru(v, if v < 100.0 { 1 } else { 0 }),
-            "тыс.",
-        );
-    }
-    if n < 1_000_000_000 {
-        let v = n as f64 / 1_000_000.0;
-        return (fmt_dec_ru(v, if v < 100.0 { 1 } else { 0 }), "млн");
-    }
-    let v = n as f64 / 1_000_000_000.0;
-    let digits = if v < 10.0 {
-        2
-    } else if v < 100.0 {
-        1
-    } else {
-        0
-    };
-    (fmt_dec_ru(v, digits), "млрд")
-}
 
 fn stats_breakdown_tip(st: &UsageStats) -> String {
     format!(
@@ -17857,6 +15195,7 @@ impl eframe::App for App {
         let now = Instant::now();
         if now.duration_since(self.last_refresh) >= Duration::from_millis(750) {
             self.last_refresh = now;
+            self.work.reduced_motion = self.prefs.motion_respect && workspace::reduced_motion();
             self.send(Cmd::Refresh);
         }
         if now.duration_since(self.last_warp_refresh) >= Duration::from_millis(1400) {
@@ -17892,13 +15231,7 @@ impl eframe::App for App {
             });
             out
         });
-        let modal_busy = self.provider_open
-            || self.appearance_open
-            || self.star_pop
-            || self.about_pop
-            || self.star_chat_open
-            || self.warp_open
-            || self.palette_open;
+        let modal_busy = self.dialog_open();
         if !pasted_imgs.is_empty() && !modal_busy {
             self.model_menu_open = false;
             for img in pasted_imgs {
@@ -17912,9 +15245,7 @@ impl eframe::App for App {
                         self.push_attachment(&ctx, f);
                         self.focus_composer = true;
                     }
-                    None => self.show_toast(
-                        "Не удалось прочитать изображение из буфера".to_string(),
-                    ),
+                    None => self.show_toast("Не удалось прочитать изображение из буфера".to_string()),
                 }
             }
         }
@@ -17949,25 +15280,53 @@ impl eframe::App for App {
                 }
             }
         }
-        // Command palette: Ctrl+K / Ctrl+P toggles it from anywhere.
-        if ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)
-                || i.consume_key(egui::Modifiers::COMMAND, egui::Key::P)
-        }) {
+        if !self.appearance_open && self.work.preview.take().is_some() {
+            set_theme(&self.prefs.theme);
+            self.theme_changed = true;
+        }
+        if self.theme_changed {
+            apply_palette(&ctx);
+            self.theme_changed = false;
+            ctx.request_repaint();
+        }
+        ui.data_mut(|d| d.insert_temp(egui::Id::new("lumina_motion"), self.motion_enabled()));
+        if !self.dialog_open() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+            self.new_chat();
+        }
+        if !self.dialog_open() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            self.toggle_focus();
+        }
+        if self.work.focus && self.nav_page != NavPage::Home {
+            self.work.focus = false;
+        }
+        if !self.dialog_open() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma)) {
+            self.settings();
+        }
+        if (!self.dialog_open() || self.palette_open)
+            && ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)
+                    || i.consume_key(egui::Modifiers::COMMAND, egui::Key::P)
+            })
+        {
             self.toggle_palette();
+        }
+        if !self.turns.is_empty() || self.busy || self.nav_page != NavPage::Home {
+            self.work.orbit = None;
         }
         self.ensure_star_textures(&ctx);
         // Hero-star presence is re-declared every frame by render_welcome():
         // if the welcome orbit is on screen the companion star rests inside it,
         // otherwise it lives in its corner home and glides there.
+        self.work.previous_anchor = self.hero_star_anchor;
         self.welcome_visible = false;
         self.hero_star_anchor = None;
         // ---- LUMINA motion layer: advance eased 0..1 values ----
         let dt = ctx.input(|i| i.stable_dt).clamp(0.001, 0.05);
         let nav_target = if self.nav_open { 1.0_f32 } else { 0.0_f32 };
-        if self.prefs.motion {
+        if self.motion_enabled() {
             let speed = 12.0 * (0.72 + 0.28 * self.motion_factor());
-            self.nav_anim += (nav_target - self.nav_anim) * (1.0 - (-dt * speed).exp());
+            let step = dt * speed / 3.12;
+            self.nav_anim += (nav_target - self.nav_anim).clamp(-step, step);
             if (nav_target - self.nav_anim).abs() < 0.003 {
                 self.nav_anim = nav_target;
             }
@@ -18014,19 +15373,13 @@ impl eframe::App for App {
             || (self.provider_open && self.provider_anim < 1.0);
         // LUMINA cues: launch chime once, completion / failure chimes on busy
         // transitions (armed by the worker events drained above).
-        if !self.launch_sound_done
-            && self.pet_started.elapsed() >= Duration::from_millis(260)
-        {
+        if !self.launch_sound_done && self.pet_started.elapsed() >= Duration::from_millis(260) {
             self.launch_sound_done = true;
             self.play_sfx(crate::sound::Sfx::Launch);
         }
         if self.busy != self.prev_busy {
             if !self.busy {
-                let failed = self
-                    .turns
-                    .last()
-                    .map(|t| !t.errors.is_empty())
-                    .unwrap_or(false);
+                let failed = self.turns.last().map(|t| !t.errors.is_empty()).unwrap_or(false);
                 if failed {
                     self.play_sfx(crate::sound::Sfx::Error);
                 } else {
@@ -18034,23 +15387,27 @@ impl eframe::App for App {
                 }
                 if self.prefs.star && self.prefs.star_events {
                     self.pet_react(if failed { "error" } else { "success" }, true, 0.8, None);
+                    if self.motion_enabled() && !failed && !self.turns.is_empty() {
+                        self.pet_flip_at = Some(now);
+                    }
                 }
             }
             self.prev_busy = self.busy;
         }
-        if self.prefs.star
-            && !self.pet_greeted
-            && self.pet_started.elapsed() >= Duration::from_millis(1200)
-        {
+        if self.prefs.star && !self.pet_greeted && self.pet_started.elapsed() >= Duration::from_millis(1200) {
             self.pet_greeted = true;
-            if self.prefs.star_comments && self.prefs.star_events {
+            if self.prefs.star_comments
+                && self.prefs.star_events
+                && self.prefs.star_chattiness == "chatty"
+                && self.input.is_empty()
+            {
                 self.pet_react("greeting", true, 1.0, None);
             }
         }
         // LUMINA navigation sidebar (persistent, left side of the top bar).
         self.render_nav_sidebar(ui);
         self.render_top(ui);
-        self.render_bottom_bar(ui);
+
         self.render_card(ui);
         if self.model_menu_open {
             self.render_model_picker(&ctx);
@@ -18093,8 +15450,15 @@ impl eframe::App for App {
             }
             ctx.request_repaint_after(Duration::from_millis(100));
         }
-        if self.prefs.star && !self.star_chat_open {
-            ctx.request_repaint_after(Duration::from_millis(40));
+        if self.motion_enabled()
+            && self.prefs.star
+            && !self.work.focus
+            && self.nav_page == NavPage::Home
+            && !self.dialog_open()
+            && !self.welcome_visible
+            && ctx.input(|i| i.focused)
+        {
+            ctx.request_repaint_after(Duration::from_millis(48));
         }
         if animating {
             ctx.request_repaint_after(Duration::from_millis(16));
