@@ -1,99 +1,138 @@
 use super::*;
 use egui::{pos2, vec2, Rect};
 
-// Each grain is one quad sampled from egui's white texel. One mesh keeps the
-// cost bounded even at high DPI. Phase and depth use stable seeds across frames.
-fn dust(
+// A small, two-tone companion. All runs share a mesh, including the eyes,
+// so a flip rotates the entire silhouette around its centre.
+pub(super) fn companion(
     p: &egui::Painter,
-    r: Rect,
-    phase: f32,
-    enter: f32,
-    leave: f32,
-    typing: f32,
-    pointer: Option<egui::Pos2>,
-    wave: Option<(f32, egui::Pos2)>,
+    center: egui::Pos2,
+    size: f32,
+    tint: Color32,
+    gaze: egui::Vec2,
+    blink: bool,
+    angle: f32,
 ) {
-    let c = r.center();
-    let scale = (1.0 - typing * 0.10) * (0.7 + enter * 0.3);
-    let rx = r.width() * 0.36 * scale;
-    let ry = r.height() * 0.33 * scale;
-    let light = is_light();
-    let pale = mix(
-        accent(),
-        if light { text_strong() } else { Color32::WHITE },
-        if light { 0.22 } else { 0.55 },
-    );
-    let count = if rx < 108. { 1536 } else { 3072 };
+    const SPRITE: [&str; 15] = [
+        ".......x.......",
+        "......xxx......",
+        "......xxx......",
+        ".....xxxxx.....",
+        "....xxxxxxx....",
+        ".xxxxxxxxxxxxx.",
+        "xxxxxxxxxxxxxxx",
+        ".xxxxxxxxxxxx+.",
+        "..xxxxxxxxxx+..",
+        "...xxxxxxxx+...",
+        "...xxxxxxxx+...",
+        "..xxxxx+xxx++..",
+        "..xxx++..xxx+..",
+        "..xx+.....x++..",
+        "..++.......++..",
+    ];
     let mut mesh = egui::Mesh::default();
-    mesh.vertices.reserve(count * 4);
-    mesh.indices.reserve(count * 6);
-    for i in 0..count as u32 {
-        let seed = hash01(i * 7 + 1);
-        let noise = hash01(i * 7 + 2);
-        let depth = hash01(i * 7 + 3);
-        let band = (i % 12) as f32 / 12.;
-        let a = i as f32 * 2.399963 + phase * (0.082 + band * 0.036) + seed * 0.14;
-        let (s, x) = a.sin_cos();
-        let front = 0.5 + 0.5 * s;
-        let ripple = (a * 3. + band * 3.4 - phase * 0.52).sin();
-        let diffuse = i % 7 == 0;
-        let scatter = if diffuse {
-            (seed - 0.25) * 0.60
-        } else {
-            (seed - 0.5) * (0.06 + 0.14 * depth)
-        };
-        let radial =
-            0.82 + 0.31 * band + 0.065 * ripple + scatter + (1. - enter) * noise * 0.55 + leave * seed * 0.52;
-        let mut v = vec2(
-            rx * x * radial,
-            ry * (s * radial + 0.13 * ripple - 0.19 * x + (noise - 0.5) * 0.085),
-        );
-        let mut energy = 0.0_f32;
-        if let Some(pt) = pointer {
-            let d = c + v - pt;
-            let f = (1. - d.length() / 60.).max(0.);
-            energy = f * f;
-            v += d.normalized() * energy * 9.;
-        }
-        if let Some((age, pt)) = wave {
-            let k = (1. - ((c + v - pt).length() - age * 480.).abs() / 42.).max(0.) * (1. - age);
-            v += v.normalized() * k * 12.;
-            energy += k;
-        }
-        let size = (0.70 + depth.powi(3) * 1.16 + front * 0.36 + energy * 0.8).min(3.0);
-        let fade = (1. - (v.y.abs() / r.height() - 0.41).max(0.) * 12.).max(0.);
-        let opacity = (45. + noise * 125. + front * 48. + energy * 125.)
-            * fade
-            * enter
-            * (1. - leave)
-            * if diffuse { 0.42 } else { 1. };
-        let color = if i % 4 == 0 { pale } else { accent() };
+    let base = mix(tint, Color32::WHITE, if is_light() { 0.25 } else { 0.42 });
+    let pixel = size / 17.;
+    let mut run = |x: f32, y: f32, w: f32, h: f32, color| {
         mesh.add_colored_rect(
-            Rect::from_center_size(c + v, vec2(size, size)),
-            alpha(color, opacity as u8),
+            Rect::from_min_size(center + vec2(x - 7.5, y - 7.5) * pixel, vec2(w, h) * pixel),
+            color,
         );
+    };
+    for (y, row) in SPRITE.iter().enumerate() {
+        let bytes = row.as_bytes();
+        let mut x = 0;
+        while x < bytes.len() {
+            let start = x;
+            let mark = bytes[x];
+            while x < bytes.len() && bytes[x] == mark {
+                x += 1;
+            }
+            if mark != b'.' {
+                run(
+                    start as f32,
+                    y as f32,
+                    (x - start) as f32,
+                    1.,
+                    if mark == b'+' {
+                        mix(base, Color32::BLACK, 0.24)
+                    } else {
+                        base
+                    },
+                );
+            }
+        }
+    }
+    for x in [4.5, 9.] {
+        run(
+            x + gaze.x * 0.65,
+            6. + gaze.y * 0.65 + if blink { 1. } else { 0. },
+            1.5,
+            if blink { 0.8 } else { 3. },
+            Color32::from_rgb(24, 26, 32),
+        );
+    }
+    let rotation = egui::emath::Rot2::from_angle(angle);
+    for v in &mut mesh.vertices {
+        v.pos = center + rotation * (v.pos - center);
     }
     p.add(egui::Shape::mesh(mesh));
-    for (theta, size) in [(0.37, 3.0), (2.86, 3.8), (4.13, 2.4), (5.64, 3.2)] {
-        let (s, x) = (theta + phase * 0.07).sin_cos();
-        paint_sparkle(
-            p,
-            c + vec2(x * rx * 1.12, (s - x * 0.19) * ry * 1.09),
-            size,
-            alpha(pale, (215. * enter * (1. - leave)) as u8),
-        );
+}
+
+// Project a regular sheet of dots. The offset between rows produces the
+// folded contours, with the brightest edge facing the reader.
+fn sheet(x: f32, z: f32, bend: f32) -> f32 {
+    let u = x * 8.4 - 0.8 + z * 1.75;
+    0.53 + (z - 0.5) * 0.39 + (u + bend).sin() * 0.17 + (x * 13.0 - z * 2.2 + 0.4).cos() * 0.087
+}
+
+fn wave(
+    p: &egui::Painter,
+    r: Rect,
+    opacity: f32,
+    bend: f32,
+    cursor: Option<egui::Pos2>,
+    ripple: Option<(f32, egui::Pos2)>,
+) {
+    let cols = (r.width() / 5.).round() as usize;
+    let rows = 26;
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(cols * rows * 4);
+    mesh.indices.reserve(cols * rows * 6);
+    let ink = mix(text_muted(), accent(), 0.28);
+    for i in 0..cols {
+        let x = i as f32 / cols as f32;
+        let edge = (x.min(1. - x) * 5.).clamp(0., 1.);
+        for j in 0..rows {
+            let z = j as f32 / (rows - 1) as f32;
+            let mut pt = r.min + vec2(x * r.width() + (z - 0.5) * 18., sheet(x, z, bend) * r.height());
+            let mut lift = 0.;
+            if let Some(mouse) = cursor {
+                lift = (1. - pt.distance(mouse) / 74.).max(0.).powi(2);
+                pt.y -= 8. * lift;
+            }
+            if let Some((age, origin)) = ripple {
+                let d = (pt.distance(origin) - age * 420.) / 36.;
+                pt.y -= 9. * (1. - d.abs()).max(0.).powi(2) * (1. - age);
+            }
+            let intensity = edge * (0.14 + 0.64 * z + 0.22 * lift);
+            let size = 0.85 + 1.12 * intensity;
+            mesh.add_colored_rect(
+                Rect::from_center_size(pt, vec2(size, size)),
+                alpha(ink, (opacity * intensity * 178.) as u8),
+            );
+        }
     }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 impl App {
     pub(super) fn welcome(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
-        let motion = self.motion_enabled() && !self.work.focus;
-        let phase = if motion {
-            ui.input(|i| i.time as f32) * self.motion_factor()
-        } else {
-            0.
-        };
+        if self.work.focus || self.context_open || area.height() < 84. || area.width() < 220. {
+            self.work.orbit = None;
+            return;
+        }
+        let motion = self.motion_enabled();
         let enter = if motion {
             ease_out_cubic(self.welcome_anim)
         } else {
@@ -101,76 +140,58 @@ impl App {
         };
         let typing = if motion {
             ui.ctx()
-                .animate_bool_with_time(ui.id().with("orbit_typing"), !self.input.is_empty(), 0.24)
+                .animate_bool_with_time(ui.id().with("sheet_typing"), !self.input.is_empty(), 0.18)
         } else {
             0.
         };
-        let h = (area.height() - 76.).clamp(0., 268.);
-        let c = pos2(area.center().x, area.bottom() - 68. - h * 0.5 + (1. - enter) * 8.);
-        if h < 96. {
-            return;
-        }
-        let ring = Rect::from_center_size(c, vec2((h * 1.96).min(area.width() - 20.), h));
-        self.work.orbit = Some(ring);
-        let pointer = ui.input(|i| i.pointer.hover_pos());
-        if motion && ui.input(|i| i.pointer.primary_clicked()) && !self.dialog_open() {
-            if let Some(pt) = pointer.filter(|pt| ring.contains(*pt)) {
+        let width = (self.composer_rect.width() - 44.).clamp(176., 608.);
+        let height = (area.height() - 16.).min(width * 0.24).min(144.);
+        let center = pos2(
+            area.center().x,
+            area.bottom() - height * 0.5 - 12. + 4. * (1. - enter),
+        );
+        let r = Rect::from_center_size(center, vec2(width, height));
+        self.work.orbit = Some(r);
+        let pointer = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|p| motion && !self.dialog_open() && r.contains(*p));
+        if let Some(pt) = pointer {
+            if ui.input(|i| i.pointer.primary_clicked()) {
                 self.work.ripple = Some((Instant::now(), pt));
             }
         }
-        let wave = self
+        let ripple = self
             .work
             .ripple
-            .map(|(time, pt)| (time.elapsed().as_secs_f32(), pt))
-            .filter(|(t, _)| *t < 1.);
-        let p = ui.painter();
-        dust(
-            p,
-            ring,
-            phase,
-            enter,
-            0.,
-            typing,
-            pointer.filter(|_| motion && !self.dialog_open()),
-            wave,
-        );
-        let tint = star_color_tint_c(&self.prefs.star_color, &self.prefs.star_custom_color);
-        let size = (h * 0.40).min(100.) * (1. - 0.08 * typing);
-        if self.prefs.star && !self.work.focus && !self.context_open {
-            self.hero_star_anchor = Some((c, size));
-            self.welcome_visible = true;
-        } else {
-            paint_lumina_star(p, c, size * 0.42, phase, motion, accent(), tint);
+            .map(|(at, pt)| (at.elapsed().as_secs_f32(), pt))
+            .filter(|(age, _)| motion && *age < 1.);
+        if ripple.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
-        p.text(
-            pos2(c.x, area.bottom() - 38.),
-            Align2::CENTER_CENTER,
-            "С чего начнём?",
-            font_semibold(if area.width() > 520. { 26. } else { 22. }),
-            alpha(text_strong(), (255. * enter) as u8),
+        wave(
+            ui.painter(),
+            r,
+            enter * (1. - typing * 0.48),
+            typing * 0.18,
+            pointer,
+            ripple,
         );
-        if motion && !self.dialog_open() && ui.input(|i| i.focused) {
-            ui.ctx().request_repaint_after(Duration::from_millis(32));
+        if self.prefs.star {
+            let size = (star_size_px(&self.prefs.star_size) * 0.38).min(height * 0.48);
+            let anchor = r.min + vec2(width * 0.645, height * 0.24 - size * 0.27);
+            self.hero_star_anchor = Some((anchor, size));
+            self.welcome_visible = true;
         }
     }
 
     pub(super) fn dissolve(&mut self, ui: &egui::Ui) {
         if let Some((at, rect)) = self.work.departure {
-            let t = at.elapsed().as_secs_f32() / 0.28;
+            let t = at.elapsed().as_secs_f32() / 0.16;
             if t >= 1. || !self.motion_enabled() {
                 self.work.departure = None;
                 return;
             }
-            dust(
-                ui.painter(),
-                rect,
-                ui.input(|i| i.time as f32) * self.motion_factor(),
-                1.,
-                ease_out_cubic(t),
-                1.,
-                None,
-                None,
-            );
+            wave(ui.painter(), rect, (1. - t) * 0.5, 0.18, None, None);
             ui.ctx().request_repaint_after(Duration::from_millis(16));
         }
     }

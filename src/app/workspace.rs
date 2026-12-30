@@ -46,6 +46,8 @@ pub(super) struct Workspace {
     pub(super) previous_anchor: Option<(egui::Pos2, f32)>,
     #[serde(skip)]
     pub(super) reduced_motion: bool,
+    #[serde(skip)]
+    pub(super) toolbar: Option<Rect>,
 }
 
 impl Workspace {
@@ -208,38 +210,40 @@ impl App {
                             );
                             let (r, _) = ui.allocate_exact_size(vec2(width, 112.), Sense::hover());
                             let p = ui.painter();
-                            p.rect_filled(r, 16, card());
-                            p.rect_stroke(r, 16, Stroke::new(1., border()), egui::StrokeKind::Inside);
-                            let mark = r.left_center() + vec2(44., 0.);
-                            p.rect_filled(
-                                Rect::from_center_size(mark, vec2(48., 48.)),
-                                12,
-                                mix(card(), accent(), 0.1),
-                            );
-                            paint_icon(p, mark, Icon::Bot, accent());
+                            p.hline(r.x_range(), r.bottom(), Stroke::new(1., border()));
+                            let mark = r.left_center() + vec2(20., 0.);
+                            paint_icon(p, mark, Icon::Bot, text_muted());
                             p.text(
-                                mark + vec2(44., -14.),
+                                mark + vec2(24., -12.),
                                 Align2::LEFT_CENTER,
                                 "Build",
-                                font_semibold(18.),
+                                font_semibold(15.),
                                 text_strong(),
                             );
                             p.text(
-                                mark + vec2(44., 14.),
+                                mark + vec2(24., 12.),
                                 Align2::LEFT_CENTER,
-                                "Редактирует код, запускает команды и проверяет результат",
+                                "Правки кода, запуск команд и проверка результата",
                                 FontId::proportional(12.5),
                                 text_muted(),
                             );
                             let b = Rect::from_center_size(r.right_center() - vec2(84., 0.), vec2(120., 36.));
                             let resp = ui.interact(b, ui.id().with("start_build"), Sense::click());
-                            p.rect_filled(b, 9, if resp.hovered() { accent_hover() } else { accent() });
+                            p.rect_filled(
+                                b,
+                                8,
+                                if resp.hovered() {
+                                    mix(text_strong(), accent(), 0.25)
+                                } else {
+                                    text_strong()
+                                },
+                            );
                             p.text(
                                 b.center(),
                                 Align2::CENTER_CENTER,
                                 "Новый чат",
                                 font_semibold(12.5),
-                                on_accent(),
+                                bg(),
                             );
                             start = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
                             ui.add_space(24.);
@@ -327,11 +331,7 @@ impl App {
         }
         let w = self.nav_width();
         let wide = w > 152.;
-        let surface = if active_theme_id() == "carbon" {
-            Color32::from_rgb(21, 24, 24)
-        } else {
-            page_bg()
-        };
+        let surface = page_bg();
         egui::Panel::left("lumina_navigation")
             .exact_size(w)
             .resizable(false)
@@ -342,35 +342,42 @@ impl App {
                 let p = ui.painter().clone();
                 let at = |x, y| a.min + vec2(x, y);
                 let row = |y| Rect::from_min_size(at(12., y), vec2(w - 24., 32.));
-                p.vline(
-                    a.right() - 0.5,
-                    a.y_range(),
-                    Stroke::new(1., mix(surface, text_strong(), 0.08)),
-                );
                 if wide {
-                    // Symmetric crystal facets at toolbar size.
-                    let c = at(28., 24.);
-                    for k in 0..4 {
-                        let angle = k as f32 * std::f32::consts::FRAC_PI_2;
-                        let v = egui::Vec2::angled(angle);
-                        let u = v.rot90();
+                    let brand = Rect::from_min_max(at(12., 12.), at(w - 48., 48.));
+                    let back = ui.interact(brand, ui.id().with("home"), Sense::click());
+                    let c = at(28., 30.);
+                    // Twin slashes echo the two Xs in the wordmark.
+                    for x in [-4., 2.] {
                         p.add(egui::Shape::convex_polygon(
-                            vec![c, c + v * 3.5 - u * 3.5, c + v * 12., c + v * 3.5 + u * 3.5],
-                            alpha(accent(), [200, 160, 210, 255][k]),
+                            vec![
+                                c + vec2(x - 4., 7.),
+                                c + vec2(x + 1., -7.),
+                                c + vec2(x + 5., -7.),
+                                c + vec2(x, 7.),
+                            ],
+                            if x < 0. { text_strong() } else { text_faint() },
                             Stroke::NONE,
                         ));
                     }
                     line(
                         &p,
-                        Rect::from_min_max(at(48., 4.), at(w - 44., 44.)),
+                        Rect::from_min_max(at(46., 12.), at(w - 44., 48.)),
                         "DR1XXCode",
-                        font_semibold(15.),
+                        font_semibold(14.),
                         text_strong(),
                     );
+                    if back
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Вернуться в чат")
+                        .clicked()
+                    {
+                        self.go_page(NavPage::Home);
+                        self.focus_composer = true;
+                    }
                 }
                 if button(
                     ui,
-                    at(if wide { w - 28. } else { 28. }, 24.),
+                    at(if wide { w - 28. } else { 28. }, 30.),
                     Icon::PanelLeft,
                     if wide {
                         "Свернуть панель"
@@ -385,47 +392,34 @@ impl App {
                 let pages = [
                     (Icon::Plus, "Новый чат", None),
                     (Icon::Search, "Поиск", None),
-                    (Icon::Home, "Главная", Some(NavPage::Home)),
                     (Icon::Bot, "Агенты", Some(NavPage::Agents)),
                     (Icon::Chart, "Статистика", Some(NavPage::Usage)),
-                    (Icon::Sparkles, "Навыки", Some(NavPage::Skills)),
+                    (Icon::Library, "Навыки", Some(NavPage::Skills)),
                 ];
                 for (i, (icon, title, page)) in pages.into_iter().enumerate() {
-                    let r = row(60. + i as f32 * 36. + if i >= 2 { 8. } else { 0. });
+                    let r = row(56. + i as f32 * 36.);
                     let resp = ui.interact(r, ui.id().with(("nav", i)), Sense::click());
-                    let on = Some(self.nav_page) == page;
+                    let on = Some(self.nav_page) == page
+                        || (i == 0 && self.nav_page == NavPage::Home && self.turns.is_empty() && !self.busy);
                     let k = if self.motion_enabled() {
                         ui.ctx()
                             .animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), 0.12)
                     } else {
                         resp.hovered() as u8 as f32
                     };
-                    if i == 0 || on || k > 0. {
-                        let base = if i == 0 {
-                            mix(surface, accent(), 0.12)
-                        } else if on {
-                            mix(surface, text_strong(), 0.07)
-                        } else {
-                            surface
-                        };
-                        p.rect_filled(r, 8, mix(base, text_strong(), 0.05 * k));
+                    if on || k > 0. {
+                        let base = if on { mix(surface, bg(), 0.8) } else { surface };
+                        p.rect_filled(r, 7, mix(base, text_strong(), 0.055 * k));
                     }
-                    let ink = if i == 0 {
-                        accent()
-                    } else if on {
+                    let ink = if on || i == 0 {
                         text_strong()
                     } else {
                         mix(text_muted(), text_strong(), k)
                     };
-                    paint_icon(
-                        &p,
-                        at(28., r.center().y - a.top()),
-                        icon,
-                        if on { accent() } else { ink },
-                    );
+                    paint_icon(&p, at(28., r.center().y - a.top()), icon, ink);
                     if wide {
                         p.text(
-                            pos2(a.left() + 48., r.center().y),
+                            pos2(a.left() + 46., r.center().y),
                             Align2::LEFT_CENTER,
                             title,
                             if i == 0 {
@@ -435,14 +429,13 @@ impl App {
                             },
                             ink,
                         );
-                        if i == 1 && w > 200. {
+                        if i <= 1 && w > 200. && (i == 1 || resp.hovered()) {
                             let key =
                                 Rect::from_center_size(pos2(r.right() - 30., r.center().y), vec2(44., 20.));
-                            p.rect_stroke(key, 5, Stroke::new(1., border()), egui::StrokeKind::Inside);
                             p.text(
                                 key.center(),
                                 Align2::CENTER_CENTER,
-                                "Ctrl K",
+                                if i == 0 { "Ctrl N" } else { "Ctrl K" },
                                 FontId::proportional(11.),
                                 text_faint(),
                             );
@@ -462,49 +455,42 @@ impl App {
                 let has_update = self.update_latest.is_some();
                 let end = foot - if has_update { 44. } else { 8. };
                 if wide {
-                    p.hline(
-                        a.left() + 20. ..=a.right() - 20.,
-                        a.top() + 296.,
-                        Stroke::new(1., border()),
-                    );
                     p.text(
-                        at(22., 318.),
+                        at(20., 264.),
                         Align2::LEFT_CENTER,
                         if self.work.by_project {
                             "Проекты"
                         } else {
-                            "История"
+                            "Чаты"
                         },
-                        font_semibold(11.),
+                        FontId::proportional(12.),
                         text_faint(),
                     );
                     if button(
                         ui,
-                        at(w - 64., 318.),
+                        at(w - 60., 264.),
                         Icon::Grid,
-                        "Группировать по проектам",
+                        if self.work.by_project {
+                            "Группировать по дате"
+                        } else {
+                            "Группировать по проектам"
+                        },
                         self.work.by_project,
                     ) {
                         self.work.by_project = !self.work.by_project;
                         self.work.save();
                     }
-                    if button(
-                        ui,
-                        at(w - 28., 318.),
-                        Icon::WindowAnalytics,
-                        "Все чаты",
-                        self.sidebar_open,
-                    ) {
+                    if button(ui, at(w - 28., 264.), Icon::Clock, "Все чаты", self.sidebar_open) {
                         self.sidebar_open = !self.sidebar_open;
                         self.send(Cmd::Refresh);
                     }
-                    let list = Rect::from_min_max(at(12., 336.), pos2(a.right() - 12., end));
+                    let list = Rect::from_min_max(at(12., 284.), pos2(a.right() - 12., end));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
                         ui.set_clip_rect(list);
                         ui.spacing_mut().item_spacing.y = 2.;
                         self.history(ui, list.width());
                     });
-                } else if button(ui, at(28., 318.), Icon::Chat, "Все чаты", false) {
+                } else if button(ui, at(28., 264.), Icon::Clock, "Все чаты", false) {
                     self.sidebar_open = true;
                 }
                 if has_update {
@@ -532,13 +518,13 @@ impl App {
                 if wide {
                     let name = os_profile_name();
                     let av = pos2(a.left() + 30., cy);
-                    p.circle_filled(av, 15., mix(surface, accent(), 0.14));
+                    p.circle_filled(av, 15., mix(surface, text_strong(), 0.09));
                     p.text(
                         av,
                         Align2::CENTER_CENTER,
                         profile_initials(&name),
                         font_semibold(11.),
-                        accent(),
+                        text_muted(),
                     );
                     let dot = av + vec2(11., 10.);
                     p.circle_filled(dot, 5., surface);
@@ -628,7 +614,7 @@ impl App {
                         ui.add_space(4.);
                         ui.label(
                             RichText::new(if self.sessions_loaded {
-                                "Здесь появятся ваши чаты"
+                                "Пока пусто"
                             } else {
                                 "Загрузка…"
                             })
@@ -673,7 +659,7 @@ impl App {
                                 r,
                                 8,
                                 if active {
-                                    mix(bg(), accent(), 0.095)
+                                    mix(page_bg(), text_strong(), if is_light() { 0.055 } else { 0.085 })
                                 } else {
                                     hover_overlay()
                                 },
@@ -774,7 +760,7 @@ impl App {
             }
             start += 28.;
         }
-        if home {
+        if home && self.current_sid.is_some() {
             let project = self.project_label();
             if !project.is_empty() && project != "DR1XXCode" {
                 let w = p
@@ -818,14 +804,26 @@ impl App {
                     self.show_toast("ID чата скопирован".into());
                 }
             }
-        } else {
+        } else if !home {
+            let r = Rect::from_min_size(pos2(start - 8., cy - 16.), vec2(112., 32.));
+            let back = ui.interact(r, ui.id().with("back_chat"), Sense::click());
+            let ink = if back.hovered() {
+                text_strong()
+            } else {
+                text_muted()
+            };
+            paint_icon(&p, pos2(start + 4., cy), Icon::Back, ink);
             p.text(
-                pos2(start, cy),
+                pos2(start + 20., cy),
                 Align2::LEFT_CENTER,
-                "Рабочая область",
-                FontId::proportional(12.),
-                text_faint(),
+                "К чату",
+                FontId::proportional(13.),
+                ink,
             );
+            if back.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.go_page(NavPage::Home);
+                self.focus_composer = true;
+            }
         }
     }
 

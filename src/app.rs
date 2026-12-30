@@ -74,22 +74,22 @@ fn theme_seed(
     accent: Color32,
 ) -> Theme {
     let carbon = id == "carbon";
-    let text_strong = Color32::from_rgb(241, 245, 244);
+    let text_strong = Color32::from_rgb(234, 235, 237);
     let card = if carbon {
-        Color32::from_rgb(34, 38, 38)
+        Color32::from_rgb(39, 41, 41)
     } else {
         mix(bg, text_strong, 0.048)
     };
     let card2 = mix(bg, text_strong, 0.083);
-    let border = mix(bg, text_strong, 0.105);
+    let border = mix(bg, text_strong, 0.085);
     let border_strong = mix(bg, text_strong, 0.24);
-    let text_muted = mix(text_strong, bg, 0.21);
+    let text_muted = mix(text_strong, bg, 0.19);
     let text_faint = if carbon {
         Color32::from_rgb(155, 167, 163)
     } else {
         mix(text_strong, bg, 0.34)
     };
-    let meta_gray = mix(text_strong, bg, 0.39);
+    let meta_gray = text_faint;
     let accent_hover = mix(accent, Color32::WHITE, 0.16);
     let send_btn = mix(accent, Color32::WHITE, 0.10);
     Theme {
@@ -186,11 +186,11 @@ fn light_theme(
     let text_strong = Color32::from_rgb(0x1a, 0x1f, 0x24);
     let card = mix(bg, text_strong, 0.035);
     let card2 = mix(bg, text_strong, 0.07);
-    let border = mix(bg, text_strong, 0.14);
+    let border = mix(bg, text_strong, 0.105);
     let border_strong = mix(bg, text_strong, 0.30);
-    let text_muted = mix(text_strong, bg, 0.16);
-    let text_faint = mix(text_strong, bg, 0.32);
-    let meta_gray = mix(text_strong, bg, 0.36);
+    let text_muted = mix(text_strong, bg, 0.25);
+    let text_faint = mix(text_strong, bg, 0.36);
+    let meta_gray = text_faint;
     Theme {
         id,
         label,
@@ -238,9 +238,9 @@ pub fn themes() -> &'static [Theme] {
                 "carbon",
                 "Carbon Mint",
                 "Графит и свежая мята",
-                Color32::from_rgb(16,18,18),
-                Color32::from_rgb(25,28,28),
-                Color32::from_rgb(0x79, 0xea, 0xc4),
+                Color32::from_rgb(21, 22, 22),
+                Color32::from_rgb(29, 31, 31),
+                Color32::from_rgb(159, 207, 186),
             ),
             slate_theme(),
             theme_seed(
@@ -278,10 +278,10 @@ pub fn themes() -> &'static [Theme] {
             theme_seed(
                 "midnight",
                 "Midnight",
-                "Чернила и лёд",
-                Color32::from_rgb(0x10, 0x1b, 0x2e),
-                Color32::from_rgb(0x0c, 0x15, 0x25),
-                Color32::from_rgb(0x8f, 0xb8, 0xff),
+                "Холодный графит и лунный свет",
+                Color32::from_rgb(19, 20, 23),
+                Color32::from_rgb(27, 29, 33),
+                Color32::from_rgb(167, 190, 224),
             ),
             // New in the Shield Protocol 2.1 update: Graphite, Neon, Obsidian.
             theme_seed(
@@ -353,10 +353,10 @@ pub fn themes() -> &'static [Theme] {
             light_theme(
                 "porcelain",
                 "Porcelain",
-                "Фарфор и бирюза",
-                Color32::from_rgb(0xec, 0xef, 0xf1),
-                Color32::from_rgb(0xff, 0xff, 0xff),
-                Color32::from_rgb(0x0e, 0x7d, 0x6b),
+                "Фарфор и олива",
+                Color32::from_rgb(231, 233, 235),
+                Color32::from_rgb(244, 246, 248),
+                Color32::from_rgb(75, 101, 17),
             ),
             light_theme(
                 "sakura",
@@ -535,6 +535,7 @@ struct AppPrefs {
     star_comments: bool,
     star_events: bool,
     star_eyes: bool,
+    star_pixel: bool,
     star_mood_glow: bool,
     star_seasonal: bool,
     star_snow_pile: bool,
@@ -566,6 +567,7 @@ impl Default for AppPrefs {
             star_comments: true,
             star_events: true,
             star_eyes: true,
+            star_pixel: true,
             star_mood_glow: true,
             star_seasonal: true,
             star_snow_pile: true,
@@ -596,9 +598,9 @@ const STAR_COLORS: &[(&str, &str, &str, u32)] = &[
 ];
 
 const STAR_SIZES: &[(&str, &str)] = &[
-    ("small", "Маленькая · 88px"),
-    ("medium", "Средняя · 112px"),
-    ("large", "Большая · 136px"),
+    ("small", "Маленькая"),
+    ("medium", "Средняя"),
+    ("large", "Большая"),
 ];
 const STAR_PERSONALITIES: &[(&str, &str)] = &[
     ("playful", "Игривый"),
@@ -937,6 +939,7 @@ fn load_prefs() -> AppPrefs {
     flag("star_comments", &mut p.star_comments);
     flag("star_events", &mut p.star_events);
     flag("star_eyes", &mut p.star_eyes);
+    flag("star_pixel", &mut p.star_pixel);
     flag("star_mood_glow", &mut p.star_mood_glow);
     flag("star_seasonal", &mut p.star_seasonal);
     flag("star_snow_pile", &mut p.star_snow_pile);
@@ -977,6 +980,7 @@ fn save_prefs(p: &AppPrefs) {
         "star_comments": p.star_comments,
         "star_events": p.star_events,
         "star_eyes": p.star_eyes,
+        "star_pixel": p.star_pixel,
         "star_mood_glow": p.star_mood_glow,
         "star_seasonal": p.star_seasonal,
         "star_snow_pile": p.star_snow_pile,
@@ -1679,6 +1683,8 @@ fn tool_label(name: &str) -> String {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Icon {
+    Back,
+    Library,
     Settings,
     Focus,
     Search,
@@ -1727,6 +1733,16 @@ fn arc_points(c: egui::Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<egui::Po
 fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
     let s = Stroke::new(1.45, color);
     match icon {
+        Icon::Back => {
+            p.add(egui::Shape::line(vec![c + egui::vec2(-1., -5.), c + egui::vec2(-6., 0.), c + egui::vec2(-1., 5.)], s));
+            p.line_segment([c - egui::vec2(6., 0.), c + egui::vec2(6., 0.)], s);
+        }
+        Icon::Library => {
+            for x in [-6., -2., 2.] {
+                let tilt = if x > 0. { 4. } else { 0. };
+                p.line_segment([c + egui::vec2(x, -6.), c + egui::vec2(x + tilt, 6.)], s);
+            }
+        }
         Icon::Settings => {
             for j in 0..8 {
                 let v=egui::Vec2::angled(j as f32*std::f32::consts::FRAC_PI_4);
@@ -4859,6 +4875,10 @@ impl App {
                 // Use the panel's own rect: with the LUMINA left sidebar the
                 // top bar starts after it, not at the window origin.
                 let bar = ui.max_rect();
+                self.work.toolbar = Some(bar);
+                if self.current_sid.is_some() || self.nav_page != NavPage::Home || self.work.tabs {
+                    ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1., border()));
+                }
                 let bg_resp = ui.interact(bar, ui.id().with("drx_topbar_drag"), Sense::click_and_drag());
                 if bg_resp.drag_started() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -5247,7 +5267,7 @@ impl App {
                         let landing = self.turns.is_empty() && !self.busy;
                         let spare = if landing && self.attachments.is_empty() && self.input.lines().count() <= 2
                         {
-                            ((ui.available_height() - 432.) * 0.57).clamp(48., 300.)
+                            ((ui.available_height() - 248.) * 0.53 + 16.).max(24.)
                         } else {
                             8.
                         };
@@ -5407,19 +5427,13 @@ impl App {
             let max_bubble = (width * 0.78).min(640.0);
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 egui::Frame::NONE
-                    .fill(mix(bg(), accent(), if is_light() { 0.085 } else { 0.10 }))
-                    .stroke(Stroke::new(1., mix(bg(), accent(), 0.17)))
-                    .corner_radius(egui::CornerRadius {
-                        nw: 14,
-                        ne: 14,
-                        se: 4,
-                        sw: 14,
-                    })
+                    .fill(user_bubble())
+                    .corner_radius(14.)
                     .inner_margin(egui::Margin {
-                        left: 13,
-                        right: 13,
-                        top: 9,
-                        bottom: 9,
+                        left: 16,
+                        right: 16,
+                        top: 10,
+                        bottom: 10,
                     })
                     .show(ui, |ui| {
                         let wrap = (max_bubble - 28.0).max(140.0);
@@ -5626,7 +5640,8 @@ impl App {
 
     fn render_composer(&mut self, ui: &mut egui::Ui) {
         let full_w = ui.available_width();
-        let col_w = (full_w - 48.0).clamp(220.0, 760.0);
+        let landing = self.turns.is_empty() && !self.busy;
+        let col_w = (full_w - 56.0).clamp(220.0, if landing { 680. } else { 760. });
         let x_off = ((full_w - col_w) * 0.5).max(0.0);
         let te_id = egui::Id::new("drx_composer_input").with(&self.current_sid);
         let focused = ui.memory(|m| m.has_focus(te_id));
@@ -5684,11 +5699,11 @@ impl App {
                 } else {
                     focused as u8 as f32
                 };
-                let border_col = mix(mix(card(), text_strong(), 0.15), accent(), focus * 0.76);
+                let border_col = mix(bg(), text_strong(), 0.13 + 0.105 * focus);
                 let form = egui::Frame::NONE
-                    .fill(card())
+                    .fill(if is_light() { mix(bg(), Color32::WHITE, 0.28) } else { mix(bg(), text_strong(), 0.026) })
                     .stroke(Stroke::new(1.0, border_col))
-                    .corner_radius(18.0)
+                    .corner_radius(14.0)
                     .inner_margin(egui::Margin {
                         left: 16,
                         right: 16,
@@ -5788,7 +5803,7 @@ impl App {
                         let te = egui::TextEdit::multiline(&mut self.input)
                             .id(te_id)
                             .hint_text(
-                                RichText::new("Напишите сообщение…")
+                                RichText::new(if landing { "Опишите задачу…" } else { "Напишите сообщение…" })
                                     .size(14.0)
                                     .color(text_faint()),
                             )
@@ -5808,19 +5823,14 @@ impl App {
                             resp.request_focus();
                             self.focus_composer = false;
                         }
-                        ui.add_space(12.0);
+                        ui.add_space(if landing { 20.0 } else { 12.0 });
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-                            if icon_button(ui, Icon::Sparkles, text_faint(), 28., hover_overlay())
-                                .on_hover_text("Подсказки для запроса")
+                            if icon_button(ui, Icon::Library, text_muted(), 28., hover_overlay())
+                                .on_hover_text("Шаблоны запросов")
                                 .clicked()
                             {
                                 prompts = true;
-                            }
-                            if ui.available_width() > 430. {
-                                ui.label(RichText::new("Build").size(12.).color(text_faint()))
-                                    .on_hover_text("Активный агент");
-                                ui.add_space(6.);
                             }
                             let m_resp = model_selector_widget(ui, self.selected_model(), self.model_menu_open);
 
@@ -5874,14 +5884,14 @@ impl App {
                                     } else {
                                         can_send as u8 as f32
                                     };
-                                    let bgc =
-                                        mix(card2(), if hovered { send_btn_hover() } else { send_btn() }, k);
-                                    p.rect_filled(rect, 10., bgc);
+                                    let ready = if hovered { mix(text_strong(), accent(), 0.3) } else { text_strong() };
+                                    let bgc = mix(mix(bg(), text_strong(), 0.12), ready, k);
+                                    p.rect_filled(rect, 8., bgc);
                                     paint_icon(
                                         p,
                                         rect.center(),
                                         Icon::ArrowUp,
-                                        if can_send { on_accent() } else { meta_gray() },
+                                        if can_send { bg() } else { text_faint() },
                                     );
                                     if resp
                                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -5896,38 +5906,8 @@ impl App {
                         });
                     });
                 self.composer_rect = form.response.rect;
-                if focus > 0. {
-                    ui.painter().rect_stroke(
-                        form.response.rect.expand(2.),
-                        20.,
-                        Stroke::new(2., alpha(accent(), (focus * 24.) as u8)),
-                        egui::StrokeKind::Outside,
-                    );
-                }
-                if self.turns.is_empty() && !self.busy && col_w >= 360. {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(col_w, 24.), Sense::hover());
-                    let p = ui.painter();
-                    let y = r.center().y;
-                    p.text(
-                        egui::pos2(r.left() + 8., y),
-                        Align2::LEFT_CENTER,
-                        "Ctrl+V  ·  Текст или изображение",
-                        FontId::proportional(11.),
-                        text_faint(),
-                    );
-                    let (label, col) = if self.engine_ok {
-                        ("Подключено", success())
-                    } else {
-                        ("Подключение…", warning())
-                    };
-                    let g = p.text(
-                        egui::pos2(r.right() - 8., y),
-                        Align2::RIGHT_CENTER,
-                        label,
-                        FontId::proportional(11.),
-                        text_faint(),
-                    );
-                    p.circle_filled(egui::pos2(g.left() - 9., y), 3., col);
+                if !self.engine_ok && self.pet_started.elapsed() > Duration::from_secs(3) {
+                    ui.label(RichText::new(&self.engine_text).size(12.).color(warning()));
                 }
                 ui.add_space(12.0);
             });
@@ -10780,248 +10760,6 @@ fn star_draw_button(
     resp.clicked()
 }
 
-/// Radial profile of a four-point sparkle: peaks along `rot + k·90°`, rounded
-/// valleys in between. `sharp` controls how slender the points are.
-fn star_radius_at(theta: f32, rot: f32, valley: f32, sharp: f32) -> f32 {
-    let w = (2.0 * (theta - rot)).cos().abs().powf(sharp);
-    valley + (1.0 - valley) * w
-}
-
-/// Triangle-fan mesh for a star-shaped arc around `c` (angles `a0..=a1`), with
-/// a gradient from `center_col` at the core to `edge_col` at the outline.
-#[allow(clippy::too_many_arguments)]
-fn star_fan_mesh(
-    c: egui::Pos2,
-    r: f32,
-    valley: f32,
-    sharp: f32,
-    rot: f32,
-    a0: f32,
-    a1: f32,
-    n: usize,
-    center_col: Color32,
-    edge_col: Color32,
-) -> egui::Mesh {
-    let mut m = egui::Mesh::default();
-    m.colored_vertex(c, center_col);
-    for i in 0..=n {
-        let a = a0 + (a1 - a0) * i as f32 / n as f32;
-        let rr = r * star_radius_at(a, rot, valley, sharp);
-        m.colored_vertex(
-            egui::pos2(c.x + a.cos() * rr, c.y + a.sin() * rr),
-            edge_col,
-        );
-    }
-    for i in 0..n {
-        m.add_triangle(0, 1 + i as u32, 2 + i as u32);
-    }
-    m
-}
-
-/// Soft LUMINA aura: ambient halo, a drifting halo arc, tapered rays and two
-/// twinkling satellites. Shared by the hero sigil and by the companion star
-/// while it rests at the heart of the welcome orbit.
-fn paint_lumina_aura(
-    p: &egui::Painter,
-    c: egui::Pos2,
-    r: f32,
-    phase: f32,
-    anim: bool,
-    accent: Color32,
-    star_tint: Color32,
-) {
-    let light = is_light();
-    let sway = if anim {
-        (phase * 0.55).sin() * 0.06
-    } else {
-        0.0
-    };
-    let rot = -std::f32::consts::FRAC_PI_2 + sway;
-    let pulse = if anim {
-        (phase * 1.25).sin() * 0.5 + 0.5
-    } else {
-        0.5
-    };
-    let rr = r * (0.97 + 0.05 * pulse);
-    let base = mix(accent, star_tint, 0.40);
-    let warm = mix(base, Color32::WHITE, if light { 0.30 } else { 0.24 });
-    let hot = mix(base, Color32::WHITE, if light { 0.62 } else { 0.78 });
-    let bloom = if light { 0.62 } else { 1.0 };
-
-    // Ambient halo behind everything.
-    p.circle_filled(c, rr * 2.15, alpha(base, (8.0 * bloom) as u8));
-    p.circle_filled(c, rr * 1.55, alpha(base, (13.0 * bloom) as u8));
-
-    // Halo ring with a travelling arc and bright tip.
-    let halo_r = rr * 1.46;
-    p.circle_stroke(c, halo_r, Stroke::new(1.0, alpha(base, 42)));
-    let a0 = if anim { phase * 0.42 } else { -0.9 };
-    let arc = arc_points(c, halo_r, a0, a0 + 0.95, 22);
-    p.add(egui::Shape::line(
-        arc.clone(),
-        Stroke::new(1.7, alpha(warm, 195)),
-    ));
-    if let Some(tip) = arc.last() {
-        p.circle_filled(*tip, 2.4, alpha(hot, 240));
-    }
-
-    // Axis rays: thin tapered needles that breathe with the star.
-    let ray_len = rr * (1.52 + 0.08 * pulse);
-    for k in 0..4 {
-        let a = rot + k as f32 * std::f32::consts::FRAC_PI_2;
-        let dir = egui::vec2(a.cos(), a.sin());
-        let side = egui::vec2(-dir.y, dir.x);
-        let base_p = c + dir * rr * 1.07;
-        let tip = c + dir * ray_len;
-        let hw = if k % 2 == 0 { 1.7 } else { 1.25 };
-        let mut m = egui::Mesh::default();
-        m.colored_vertex(base_p, alpha(warm, 120));
-        m.colored_vertex(base_p + side * hw, alpha(warm, 60));
-        m.colored_vertex(base_p - side * hw, alpha(warm, 60));
-        m.colored_vertex(tip, alpha(warm, 0));
-        m.add_triangle(0, 1, 2);
-        m.add_triangle(1, 3, 2);
-        p.add(egui::Shape::mesh(m));
-    }
-
-    // Satellite sparkles.
-    let tw1 = if anim {
-        0.55 + 0.45 * (phase * 1.9).sin().abs()
-    } else {
-        0.7
-    };
-    let tw2 = if anim {
-        0.45 + 0.55 * (phase * 1.4 + 1.7).sin().abs()
-    } else {
-        0.6
-    };
-    let s1 = c + egui::vec2(rr * 1.10, -rr * 1.02);
-    paint_sparkle(
-        p,
-        s1,
-        rr * 0.19 * tw1 + 1.2,
-        alpha(
-            mix(base, Color32::WHITE, 0.55),
-            (150.0 + 80.0 * tw1) as u8,
-        ),
-    );
-    let s2 = c + egui::vec2(-rr * 1.22, rr * 0.62);
-    paint_sparkle(
-        p,
-        s2,
-        rr * 0.13 * tw2 + 1.0,
-        alpha(
-            mix(base, Color32::WHITE, 0.45),
-            (110.0 + 80.0 * tw2) as u8,
-        ),
-    );
-}
-
-/// LUMINA hero sigil: a faceted four-point star in the accent/companion tint
-/// with soft bloom, a halo arc, drifting rays and satellite sparkles. It is
-/// painted at the heart of the welcome orbit whenever the companion star is
-/// off, so the hero never falls back to a plain monogram.
-fn paint_lumina_star(
-    p: &egui::Painter,
-    c: egui::Pos2,
-    r: f32,
-    phase: f32,
-    anim: bool,
-    accent: Color32,
-    star_tint: Color32,
-) {
-    let light = is_light();
-    let sway = if anim {
-        (phase * 0.55).sin() * 0.06
-    } else {
-        0.0
-    };
-    let rot = -std::f32::consts::FRAC_PI_2 + sway;
-    let pulse = if anim {
-        (phase * 1.25).sin() * 0.5 + 0.5
-    } else {
-        0.5
-    };
-    let rr = r * (0.97 + 0.05 * pulse);
-    let base = mix(accent, star_tint, 0.40);
-    let warm = mix(base, Color32::WHITE, if light { 0.30 } else { 0.24 });
-    let hot = mix(base, Color32::WHITE, if light { 0.62 } else { 0.78 });
-    let bloom = if light { 0.62 } else { 1.0 };
-
-    // Aura first: halo, arc, rays and satellites sit behind the star body.
-    paint_lumina_aura(p, c, r, phase, anim, accent, star_tint);
-
-    // Bloom layers: soft star silhouettes that expand with the pulse.
-    for (k, a) in [(1.62_f32, 8.0_f32), (1.36, 13.0), (1.16, 22.0)] {
-        let m = star_fan_mesh(
-            c,
-            rr * k,
-            0.14,
-            2.25,
-            rot,
-            0.0,
-            std::f32::consts::TAU,
-            96,
-            alpha(base, (a * bloom) as u8),
-            alpha(base, (a * 0.35 * bloom) as u8),
-        );
-        p.add(egui::Shape::mesh(m));
-    }
-
-    // Main star: hot core fading into accent tips.
-    let main = star_fan_mesh(
-        c,
-        rr,
-        0.14,
-        2.25,
-        rot,
-        0.0,
-        std::f32::consts::TAU,
-        132,
-        hot,
-        alpha(warm, 240),
-    );
-    p.add(egui::Shape::mesh(main));
-
-    // Glassy facet on the right half.
-    let facet = star_fan_mesh(
-        c,
-        rr * 0.985,
-        0.14,
-        2.25,
-        rot,
-        rot - std::f32::consts::FRAC_PI_2,
-        rot + std::f32::consts::FRAC_PI_2,
-        66,
-        alpha(Color32::WHITE, if light { 0 } else { 22 }),
-        alpha(Color32::WHITE, if light { 0 } else { 42 }),
-    );
-    p.add(egui::Shape::mesh(facet));
-
-    // Eight-point shimmer: a smaller star rotated 45° inside the main one.
-    let inner = star_fan_mesh(
-        c,
-        rr * 0.44,
-        0.16,
-        2.05,
-        rot + std::f32::consts::FRAC_PI_4,
-        0.0,
-        std::f32::consts::TAU,
-        84,
-        alpha(Color32::WHITE, if light { 120 } else { 190 }),
-        alpha(Color32::WHITE, if light { 16 } else { 44 }),
-    );
-    p.add(egui::Shape::mesh(inner));
-
-    // Hot crystalline core.
-    p.circle_filled(c, rr * 0.24, alpha(hot, if light { 64 } else { 88 }));
-    p.circle_filled(
-        c,
-        rr * 0.12,
-        alpha(Color32::WHITE, if light { 215 } else { 245 }),
-    );
-}
-
 fn paint_sparkle(p: &egui::Painter, c: egui::Pos2, r: f32, color: Color32) {
     let w = r * 0.28;
     p.add(egui::Shape::convex_polygon(
@@ -11221,11 +10959,12 @@ impl App {
     // -----------------------------------------------------------------------
 
     fn ensure_star_textures(&mut self, ctx: &egui::Context) {
+        if self.prefs.star_pixel { return; }
         if self.star_tex.len() != STAR_COLORS.len() {
             self.star_tex = vec![None; STAR_COLORS.len()];
         }
         for (i, (id, _, _, _)) in STAR_COLORS.iter().enumerate() {
-            if self.star_tex[i].is_none() {
+            if *id == self.prefs.star_color && self.star_tex[i].is_none() {
                 let rgba = tint_star_rgba(id);
                 let img = egui::ColorImage::from_rgba_unmultiplied(
                     [STAR_PET_DIM, STAR_PET_DIM],
@@ -11246,7 +10985,7 @@ impl App {
             .as_ref()
             .map(|(h, _)| h != &custom_hex)
             .unwrap_or(true);
-        if stale {
+        if stale && self.prefs.star_color == "custom" {
             let rgba = tint_star_rgba_custom(&custom_hex);
             let img = egui::ColorImage::from_rgba_unmultiplied(
                 [STAR_PET_DIM, STAR_PET_DIM],
@@ -11402,6 +11141,7 @@ impl App {
             _ => 1.0,
         };
         let say = self.prefs.star_comments
+            && (self.prefs.star_chattiness == "chatty" || matches!(kind, "poke" | "love" | "embrace" | "flip" | "drag"))
             && (chance >= 1.0 || self.pet_rand() <= (chance * chatt).clamp(0.0, 1.0));
         if say {
             let text = self.star_phrase(kind, theme);
@@ -11451,6 +11191,10 @@ impl App {
         tilt: f32,
     ) {
         let tint = star_color_tint_c(color_id, &self.prefs.star_custom_color);
+        if self.prefs.star_pixel {
+            orbit::companion(p, center, size, tint, eye_off, blink, tilt);
+            return;
+        }
         let sway = if phase == 0.0 {
             0.0
         } else {
@@ -11640,7 +11384,7 @@ impl App {
             .order(egui::Order::Foreground)
             .fixed_pos(center - egui::vec2(size * 0.5, size * 0.5))
             .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+                let (_, resp) = ui.allocate_exact_size(egui::vec2(size, size), sense);
                 let mut p = ui.painter().clone();
                 if opacity < 0.999 {
                     p.set_opacity(opacity);
@@ -11703,7 +11447,8 @@ impl App {
         let now = Instant::now();
         let nav_w = self.nav_width();
         let chatting = self.busy || !self.turns.is_empty();
-        let docked = self.dock_star(screen.width() - nav_w);
+        let toolbar = self.work.toolbar.unwrap_or(screen);
+        let docked = self.dock_star(toolbar.width());
         let size = if docked { 32. } else { star_size_px(&self.prefs.star_size) * 0.56 };
         let top_h = 44.0_f32;
         let bot_h = 12.0_f32;
@@ -11730,7 +11475,7 @@ impl App {
         let corner_home = if docked {
             self.pet_dragging = false;
             self.pet_wander = None;
-            screen.min + egui::vec2(nav_w + if self.work.tabs { 52. } else { 12. }, 6.)
+            toolbar.left_center() + egui::vec2(if self.work.tabs { 52. } else { 12. }, -size * 0.5)
         } else {
             let p = self.pet_pos.unwrap_or(default_pos);
             let x = if chatting && !self.pet_dragging {
@@ -11934,8 +11679,11 @@ impl App {
                     })
                     .unwrap_or(1.0);
                 let calm_phase = anim_phase * 0.55;
+                if self.pet_pop_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.32) {
+                    ctx.request_repaint_after(Duration::from_millis(16));
+                }
                 // Tiny breathing keeps the resting star alive without fidgeting.
-                let breathe = if self.motion_enabled() {
+                let breathe = if self.motion_enabled() && !self.prefs.star_pixel {
                     1.0 + 0.016 * (calm_phase * 1.15).sin()
                 } else {
                     1.0
@@ -11943,12 +11691,7 @@ impl App {
                 let drawn = hs * pop_scale * breathe;
                 let eye_off = self.pet_eye_offset(pointer, hc, drawn);
                 // It rests slightly on its side and rocks very gently.
-                let tilt = -0.17
-                    + if self.motion_enabled() {
-                        (calm_phase * 0.5).sin() * 0.045
-                    } else {
-                        0.0
-                    };
+                let tilt = if self.prefs.star_pixel { 0. } else { -0.17 + (calm_phase * 0.5).sin() * 0.045 };
                 let resp = self.show_star_pet(
                     ctx,
                     hc,
@@ -11967,7 +11710,7 @@ impl App {
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 if resp.hovered() {
                     resp.clone()
-                        .on_hover_text("Звёздочка-хранительница орбиты · кликните, чтобы развеселить");
+                        .on_hover_text("Звёздочка · нажмите для реакции");
                 }
                 if resp.clicked() {
                     let now2 = Instant::now();
@@ -12938,9 +12681,9 @@ impl App {
                             (phase * 1.4).cos() * 2.5
                         };
                         let pc = pc + egui::vec2(0.0, bob);
-                        p.circle_filled(pc, 46.0, alpha(preview_tint, 12));
-                        p.circle_filled(pc, 38.0, alpha(preview_tint, 20));
-                        if let Some(tex) = &preview_tex {
+                        if np.star_pixel {
+                            orbit::companion(&p, pc, 54., preview_tint, egui::Vec2::ZERO, false, 0.);
+                        } else if let Some(tex) = &preview_tex {
                             let pr = egui::Rect::from_center_size(pc, egui::vec2(78.0, 78.0));
                             p.image(
                                 tex.id(),
@@ -13183,7 +12926,7 @@ impl App {
                                                         let (_, ctrl, _p) = star_setting_row(
                                                             ui, rw,
                                                             "Имя питомца",
-                                                            "Имя появляется в репликах звёздочки, подсказке и описании для экранного диктора. Оставь пустым для имени по умолчанию.",
+                                                            "Оставьте поле пустым, чтобы вернуть имя по умолчанию.",
                                                             206.0,
                                                         );
                                                         let te = ui.put(
@@ -13210,11 +12953,16 @@ impl App {
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
                                                             "Показывать звёздочку",
-                                                            "Глянцевая голографическая звезда, парящая поверх DR1XXCode. Её можно перетаскивать, кликать и дважды кликать (сальто).",
+                                                            "В узком чате звёздочка переходит в заголовок.",
                                                             74.0,
                                                         );
                                                         if star_draw_switch(ui, &p, ctrl, "pet_enabled", np.star) {
                                                             np.star = !np.star;
+                                                        }
+                                                        let (_, ctrl, p) = star_setting_row(ui, rw, "Пиксельный облик",
+                                                            "Выключите, чтобы вернуть стеклянный кристалл.", 74.);
+                                                        if star_draw_switch(ui, &p, ctrl, "pixel_pet", np.star_pixel) {
+                                                            np.star_pixel = !np.star_pixel;
                                                         }
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
@@ -13231,7 +12979,7 @@ impl App {
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
                                                             "Цвет",
-                                                            "Оттенок кристалла и ауры. Звёздочка сохраняет выбранный цвет во время реакций; последний кружок — свой цвет.",
+                                                            "Последний кружок открывает выбор своего цвета.",
                                                             306.0,
                                                         );
                                                         let n_presets = STAR_COLORS.len();
@@ -13474,7 +13222,7 @@ impl App {
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
                                                             "Насколько много говорит",
-                                                            "«Молчаливая» почти не говорит, «Обычная» комментирует заметные действия, «Болтливая» — почти всё.",
+                                                            "В обычном режиме отвечает на нажатия. В болтливом также комментирует события чата.",
                                                             214.0,
                                                         );
                                                         if star_draw_select(
@@ -14011,7 +13759,9 @@ impl App {
                         let (hr, _) = ui.allocate_exact_size(egui::vec2(348.0, 56.0), Sense::hover());
                         let p = ui.painter().clone();
                         let hr_c = egui::pos2(hr.left() + 30.0, hr.center().y);
-                        if let Some(tex) = &star_handle {
+                        if self.prefs.star_pixel {
+                            orbit::companion(&p, hr_c, 32., star_color_tint_c(&star_color_id, &self.prefs.star_custom_color), egui::Vec2::ZERO, false, 0.);
+                        } else if let Some(tex) = &star_handle {
                             let bob = if phase == 0.0 { 0.0 } else { (phase * 1.4).cos() * 1.2 };
                             let pr = egui::Rect::from_center_size(
                                 hr_c + egui::vec2(0.0, bob),
@@ -14107,7 +13857,9 @@ impl App {
                                                         egui::vec2(22.0, 20.0),
                                                         Sense::hover(),
                                                     );
-                                                    if let Some(tex) = &star_handle {
+                                                    if self.prefs.star_pixel {
+                                                        orbit::companion(ui.painter(), br.center(), 20., star_color_tint_c(&star_color_id, &self.prefs.star_custom_color), egui::Vec2::ZERO, false, 0.);
+                                                    } else if let Some(tex) = &star_handle {
                                                         let pr = egui::Rect::from_center_size(
                                                             br.center(),
                                                             egui::vec2(19.0, 19.0),
@@ -15295,9 +15047,8 @@ impl eframe::App for App {
             self.work.orbit = None;
         }
         self.ensure_star_textures(&ctx);
-        // Hero-star presence is re-declared every frame by render_welcome():
-        // if the welcome orbit is on screen the companion star rests inside it,
-        // otherwise it lives in its corner home and glides there.
+        // The landing view sets the anchor again after layout. Keep the last
+        // position for the transition to the margin or the compact title bar.
         self.work.previous_anchor = self.hero_star_anchor;
         self.welcome_visible = false;
         self.hero_star_anchor = None;
@@ -15312,7 +15063,7 @@ impl eframe::App for App {
                 self.nav_anim = nav_target;
             }
             self.page_anim = (self.page_anim + dt / 0.24).min(1.0);
-            self.welcome_anim = (self.welcome_anim + dt / 0.62).min(1.0);
+            self.welcome_anim = (self.welcome_anim + dt / 0.28).min(1.0);
             if self.appearance_open {
                 self.appear_anim = (self.appear_anim + dt / 0.20).min(1.0);
             } else {
@@ -15385,11 +15136,22 @@ impl eframe::App for App {
                 self.pet_react("greeting", true, 1.0, None);
             }
         }
-        // LUMINA navigation sidebar (persistent, left side of the top bar).
+        // The title bar and transcript share one inset surface. Keep the outer
+        // window neutral and leave the full viewport available in focus mode.
+        ui.painter().rect_filled(ui.max_rect(), 0, page_bg());
         self.render_nav_sidebar(ui);
-        self.render_top(ui);
-
-        self.render_card(ui);
+        let frame = if self.work.focus {
+            egui::Frame::NONE.fill(bg())
+        } else {
+            egui::Frame::NONE.fill(bg()).corner_radius(10)
+                .stroke(Stroke::new(1., mix(page_bg(), text_strong(), 0.09)))
+                .outer_margin(egui::Margin { left: 0, right: 8, top: 8, bottom: 8 })
+                .inner_margin(4)
+        };
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
+            self.render_top(ui);
+            self.render_card(ui);
+        });
         if self.model_menu_open {
             self.render_model_picker(&ctx);
         }
@@ -15437,6 +15199,7 @@ impl eframe::App for App {
             && self.nav_page == NavPage::Home
             && !self.dialog_open()
             && !self.welcome_visible
+            && (!self.prefs.star_pixel || self.pet_flip_at.is_some() || self.pet_pop_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.32))
             && ctx.input(|i| i.focused)
         {
             ctx.request_repaint_after(Duration::from_millis(48));
