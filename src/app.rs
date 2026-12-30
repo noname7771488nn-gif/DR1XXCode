@@ -4890,11 +4890,11 @@ impl App {
                     if workspace::toolbar_focus(ui, bar) {
                         self.toggle_focus();
                     }
-                    let plus_rect = egui::Rect::from_min_size(
-                        egui::pos2(right - ctrl_w - 132.0 - 28.0, cy - 132.0),
+                    let plus_rect = egui::Rect::from_center_size(
+                        egui::pos2(ring.left() - 22., cy),
                         egui::vec2(28.0, 28.0),
                     );
-                    let tabs_left = bar.left() + 52.0;
+                    let tabs_left = bar.left() + 52.0 + if self.dock_star(bar.width()) { 40. } else { 0. };
                     let tabs_right = (plus_rect.left() - 10.0).max(tabs_left + 50.0);
 
                     // ---------- Session tabs ----------
@@ -5311,7 +5311,7 @@ impl App {
         let anim_new = self.turn_anim_new;
         let output = scroll.show(ui, |ui| {
             let full_w = ui.available_width();
-            let col_w = full_w.min(808.0);
+            let col_w = full_w.min(Self::CHAT_COLUMN);
             let x_off = ((full_w - col_w) * 0.5).max(0.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -11667,6 +11667,14 @@ impl App {
         area.inner
     }
 
+    const CHAT_COLUMN: f32 = 808.;
+
+    fn dock_star(&self, width: f32) -> bool {
+        self.prefs.star && !self.work.focus && !self.context_open && self.nav_page == NavPage::Home
+            && (self.busy || !self.turns.is_empty())
+            && width < Self::CHAT_COLUMN + 2. * (star_size_px(&self.prefs.star_size) * 0.56 + 16.)
+    }
+
     fn render_star_pet(&mut self, ctx: &egui::Context) {
         if !self.prefs.star
             || self.work.focus
@@ -11693,8 +11701,10 @@ impl App {
         }
         let screen = ctx.content_rect();
         let now = Instant::now();
-        let size = star_size_px(&self.prefs.star_size) * 0.56;
         let nav_w = self.nav_width();
+        let chatting = self.busy || !self.turns.is_empty();
+        let docked = self.dock_star(screen.width() - nav_w);
+        let size = if docked { 32. } else { star_size_px(&self.prefs.star_size) * 0.56 };
         let top_h = 44.0_f32;
         let bot_h = 12.0_f32;
         let min_x = screen.left() + nav_w + 8.0;
@@ -11717,9 +11727,18 @@ impl App {
             }
             pos
         };
-        let corner_home = {
+        let corner_home = if docked {
+            self.pet_dragging = false;
+            self.pet_wander = None;
+            screen.min + egui::vec2(nav_w + if self.work.tabs { 52. } else { 12. }, 6.)
+        } else {
             let p = self.pet_pos.unwrap_or(default_pos);
-            dodge_composer(egui::pos2(p.x.clamp(min_x, max_x), p.y.clamp(min_y, max_y)))
+            let x = if chatting && !self.pet_dragging {
+                if p.x < screen.center().x + nav_w * 0.5 { min_x } else { max_x }
+            } else {
+                p.x.clamp(min_x, max_x)
+            };
+            dodge_composer(egui::pos2(x, p.y.clamp(min_y, max_y)))
         };
         let corner_center = corner_home + egui::vec2(size * 0.5, size * 0.5);
         let hero_anchor = self.hero_star_anchor;
@@ -11882,7 +11901,7 @@ impl App {
             if f.to_hero {
                 self.pet_wander = None;
                 self.pet_bubble = None;
-            } else {
+            } else if !docked {
                 self.pet_pos = Some(egui::pos2(
                     corner_home.x.clamp(min_x, max_x),
                     corner_home.y.clamp(min_y, max_y),
@@ -11976,7 +11995,9 @@ impl App {
         // ---- Companion resting at its corner home (free pet behaviour).
         let mut pos = corner_home;
 
-        if !self.motion_enabled() || self.busy || self.prefs.star_wander == "off" {
+        let can_wander = chatting && !docked && !self.busy && !self.pet_dragging
+            && self.motion_enabled() && self.prefs.star_wander != "off";
+        if !can_wander {
             self.pet_wander = None;
         }
         if self.pet_next_wander.is_none() {
@@ -11986,63 +12007,18 @@ impl App {
         if let Some((from, to, start)) = self.pet_wander {
             let dur = 1.55_f32;
             let u = (now.duration_since(start).as_secs_f32() / dur).clamp(0.0, 1.0);
-            let smooth = |t: f32| {
-                let t = t.clamp(0.0, 1.0);
-                t * t * (3.0 - 2.0 * t)
-            };
-            let s = smooth(u);
-            // A straight glide along the bottom would cross the composer, so
-            // hop over it: rise, cross at a safe height, settle in the corner.
-            let comp = comp_rect.expand(6.0);
-            let hop = comp.width() > 0.0
-                && comp.height() > 0.0
-                && (from.x.max(to.x) + size) > comp.left()
-                && from.x.min(to.x) < comp.right()
-                && (from.y.max(to.y) + size) > comp.top()
-                && from.y.min(to.y) < comp.bottom();
-            pos = if hop {
-                let lift = (comp.top() - size - 10.0).max(min_y);
-                if s < 0.28 {
-                    let k = smooth(s / 0.28);
-                    egui::pos2(from.x, from.y + (lift - from.y) * k)
-                } else if s < 0.72 {
-                    let k = smooth((s - 0.28) / 0.44);
-                    egui::pos2(from.x + (to.x - from.x) * k, lift)
-                } else {
-                    let k = smooth((s - 0.72) / 0.28);
-                    egui::pos2(to.x, lift + (to.y - lift) * k)
-                }
-            } else {
-                egui::pos2(from.x + (to.x - from.x) * s, from.y + (to.y - from.y) * s)
-            };
+            // Track the current margin even if the window is resized mid-glide.
+            let s = u * u * (3.0 - 2.0 * u);
+            pos.y = (from.y + (to.y - from.y) * s).clamp(min_y, max_y);
             if u >= 1.0 {
                 self.pet_wander = None;
-                self.pet_pos = Some(to);
                 let d = self.pet_wander_delay();
                 self.pet_next_wander = Some(now + d);
             } else {
-                self.pet_pos = Some(pos);
                 ctx.request_repaint_after(Duration::from_millis(16));
             }
-        } else if !self.pet_dragging
-            && self.motion_enabled()
-            && !self.busy
-            && self.prefs.star_wander != "off"
-            && self.pet_next_wander.map(|t| now >= t).unwrap_or(false)
-        {
-            // Wander only along the bottom of the workspace, between the
-            // corners left and right of the composer; the move itself hops
-            // above the composer if needed (see the glide above). Page titles,
-            // tabs, the sidebar and the footer are never covered.
-            let low_y = (max_y - 28.0).max(min_y);
-            let targets = [
-                egui::pos2(min_x, max_y),
-                egui::pos2(max_x, max_y),
-                egui::pos2(min_x + self.pet_rand() * 8.0, low_y + self.pet_rand() * 18.0),
-                egui::pos2(max_x - self.pet_rand() * 8.0, low_y + self.pet_rand() * 18.0),
-            ];
-            let idx = ((self.pet_rand() * targets.len() as f32) as usize) % targets.len();
-            let to = dodge_composer(targets[idx]);
+        } else if can_wander && self.pet_next_wander.is_some_and(|t| now >= t) {
+            let to = egui::pos2(pos.x, (max_y - self.pet_rand() * 180.).max(min_y));
             let far = (to - pos).length() > 60.0;
             if far {
                 self.pet_wander = Some((pos, to, now));
@@ -12053,7 +12029,9 @@ impl App {
                 self.pet_next_wander = Some(now + d);
             }
         }
-        self.pet_pos = Some(pos);
+        if !docked {
+            self.pet_pos = Some(pos);
+        }
 
         // ---- Idle chatter timers
         if now >= self.pet_next_idle {
@@ -12114,8 +12092,9 @@ impl App {
             .order(egui::Order::Foreground)
             .fixed_pos(pos)
             .show(ctx, |ui| {
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click_and_drag());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::Grab);
+                let sense = if docked { Sense::click() } else { Sense::click_and_drag() };
+                let (_, resp) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+                let resp = resp.on_hover_cursor(if docked { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Grab });
                 let p = ui.painter().clone();
                 let tex_color = self.prefs.star_color.clone();
                 self.paint_star_pet(
@@ -12189,7 +12168,9 @@ impl App {
             }
         }
         if resp.hovered() {
-            let tip = if self.prefs.star_name.trim().is_empty() {
+            let tip = if docked {
+                "Звёздочка · двойной клик для сальто".to_string()
+            } else if self.prefs.star_name.trim().is_empty() {
                 "Звёздочка-питомец · перетащите, кликните или дважды кликните".to_string()
             } else {
                 format!(

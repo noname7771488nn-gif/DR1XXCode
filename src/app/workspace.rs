@@ -767,7 +767,7 @@ impl App {
             self.context_ring(ui, ring);
             end = ring.left() - 12.;
         }
-        let mut start = bar.left() + 20.;
+        let mut start = bar.left() + if self.dock_star(bar.width()) { 54. } else { 20. };
         if self.work.focus {
             if button(ui, pos2(start, cy), Icon::Search, "Поиск · Ctrl+K", false) {
                 self.toggle_palette();
