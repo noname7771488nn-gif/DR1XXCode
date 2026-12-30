@@ -118,6 +118,17 @@ impl Api {
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 
+    /// Aggregate usage statistics across all sessions (`from=0` = all time).
+    pub fn stats(&self) -> Result<Value, String> {
+        self.request(
+            Method::GET,
+            "/api/experimental/session/stats?from=0&tools=none",
+            None,
+            Some(Duration::from_secs(45)),
+        )
+        .map(|(_, v)| v.get("data").cloned().unwrap_or(v))
+    }
+
     pub fn session(&self, id: &str) -> Result<Value, String> {
         let v = self.get(&format!("/api/session/{}", enc(id)))?;
         Ok(v.get("data").cloned().unwrap_or(v))
@@ -161,11 +172,34 @@ impl Api {
     }
 
     pub fn prompt(&self, session_id: &str, text: &str) -> Result<(), String> {
-        let _ = self.post(
-            &format!("/api/session/{}/prompt", enc(session_id)),
-            json!({ "text": text }),
-        )?;
+        self.prompt_with_files(session_id, text, &[])
+    }
+
+    /// Send a prompt with optional inline file attachments (data URLs).
+    pub fn prompt_with_files(
+        &self,
+        session_id: &str,
+        text: &str,
+        files: &[Value],
+    ) -> Result<(), String> {
+        let mut body = json!({ "text": text });
+        if !files.is_empty() {
+            body["files"] = Value::Array(files.to_vec());
+        }
+        let _ = self.post(&format!("/api/session/{}/prompt", enc(session_id)), body)?;
         Ok(())
+    }
+
+    /// Ask the engine to reload configuration documents (used after adding a
+    /// provider to opencode.json).
+    pub fn reload_locations(&self) -> Result<(), String> {
+        self.request(
+            Method::POST,
+            "/api/location/reload",
+            Some(json!({})),
+            Some(Duration::from_secs(15)),
+        )
+        .map(|_| ())
     }
 
     /// Ask the chat to continue after an IP reset (same shape the desktop

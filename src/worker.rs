@@ -30,6 +30,51 @@ pub struct SessionItem {
     pub directory: String,
 }
 
+/// All-time usage totals shown in the sidebar and on the Statistics page.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsageStats {
+    pub input: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub sessions: u64,
+    pub prompts: u64,
+    pub steps: u64,
+    pub active_days: u64,
+    pub streak: u64,
+    pub cost: f64,
+}
+
+impl UsageStats {
+    /// Everything billed to the engine: prompt, completion, reasoning and
+    /// prompt-cache traffic.
+    pub fn total(&self) -> u64 {
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.reasoning)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+    }
+
+    fn parse(v: &Value) -> Self {
+        let n = |p: &str| -> u64 { v.pointer(p).and_then(|x| x.as_u64()).unwrap_or(0) };
+        Self {
+            input: n("/tokens/input"),
+            output: n("/tokens/output"),
+            reasoning: n("/tokens/reasoning"),
+            cache_read: n("/tokens/cache/read"),
+            cache_write: n("/tokens/cache/write"),
+            sessions: n("/sessions"),
+            prompts: n("/prompts"),
+            steps: n("/steps"),
+            active_days: n("/activeDays"),
+            streak: n("/streak"),
+            cost: v.get("cost").and_then(|x| x.as_f64()).unwrap_or(0.0),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ModelItem {
     /// Display name with the variant suffix (used by context/fallback labels).
@@ -173,6 +218,20 @@ pub enum Cmd {
         sid: Option<String>,
         model: Value,
         text: String,
+        /// Inline prompt attachments (`{ uri, name, description }`).
+        files: Vec<Value>,
+    },
+    /// Connect an OpenAI-compatible provider: append it to opencode.json,
+    /// reload the engine config and refresh the model catalog.
+    AddProvider {
+        name: String,
+        base_url: String,
+        api_key: String,
+        models: Vec<String>,
+    },
+    /// Remove a custom provider from opencode.json.
+    RemoveProvider {
+        id: String,
     },
     StopSession,
     SetModel(Value),
@@ -215,6 +274,8 @@ pub enum Cmd {
         xvpn: Option<vpn::XvpnStatus>,
         drama: Option<vpn::DramaStatus>,
     },
+    /// Internal: background token usage stats probe finished.
+    StatsDone(Option<UsageStats>),
     /// Ask GitHub Releases for the latest version (also runs once at start).
     CheckUpdate,
     /// Download the Setup asset of a release and run it silently.
@@ -246,6 +307,13 @@ pub enum Evt {
     },
     Sessions(Vec<SessionItem>),
     Models(Vec<ModelItem>),
+    /// Outcome of adding / removing a custom provider.
+    ProviderResult {
+        ok: bool,
+        message: String,
+    },
+    /// All-time token usage totals (footer counter, Statistics page).
+    Stats(UsageStats),
     SessionSelected {
         sid: String,
         model: Option<Value>,
@@ -335,9 +403,20 @@ struct Worker {
     last_engine_try: Option<Instant>,
     sessions: Vec<SessionItem>,
     sessions_sig: String,
+    stats: Option<UsageStats>,
+    stats_probing: bool,
+    last_stats: Option<Instant>,
+    stats_kick_at: Option<Instant>,
     all_models: Vec<Value>,
     free_models: Vec<ModelItem>,
     models_loaded: bool,
+    /// Signature of the last emitted model catalog (skips redundant emits
+    /// while the reload poller re-reads an unchanged list).
+    models_sig: String,
+    /// While the engine reloads its config after a provider change, poll the
+    /// catalog until the new models show up (or the deadline passes).
+    models_reload_until: Option<Instant>,
+    last_models_poll: Option<Instant>,
     current_sid: Option<String>,
     cur_msgs_sig: String,
     cur_busy: bool,
@@ -372,9 +451,16 @@ impl Worker {
             last_engine_try: None,
             sessions: Vec::new(),
             sessions_sig: String::new(),
+            stats: None,
+            stats_probing: false,
+            last_stats: None,
+            stats_kick_at: None,
             all_models: Vec::new(),
             free_models: builtin_models(),
             models_loaded: false,
+            models_sig: String::new(),
+            models_reload_until: None,
+            last_models_poll: None,
             current_sid: None,
             cur_msgs_sig: String::new(),
             cur_busy: false,
@@ -409,6 +495,7 @@ impl Worker {
         if self.api.is_some() {
             self.load_models();
             self.refresh_sessions(true);
+            self.request_stats();
         }
         self.refresh_warp();
         // Check GitHub Releases for a newer version in the background: the UI
@@ -428,6 +515,22 @@ impl Worker {
 
     fn emit(&self, evt: Evt) {
         let _ = self.tx.send(evt);
+    }
+
+    /// Fetch all-time token stats on a helper thread so a slow aggregate query
+    /// never stalls session / chat polling.
+    fn request_stats(&mut self) {
+        if self.stats_probing {
+            return;
+        }
+        let Some(api) = self.api.clone() else { return };
+        self.stats_probing = true;
+        self.last_stats = Some(Instant::now());
+        let tx = self.cmd_tx.clone();
+        thread::spawn(move || {
+            let parsed = api.stats().ok().map(|v| UsageStats::parse(&v));
+            let _ = tx.send(Cmd::StatsDone(parsed));
+        });
     }
 
     fn ensure_engine(&mut self, force: bool) {
@@ -557,16 +660,32 @@ impl Worker {
                     merged
                 };
                 sort_models(&mut models);
+                let sig = models
+                    .iter()
+                    .map(|m| {
+                        format!(
+                            "{}:{}:{}:{}:{}",
+                            m.provider_id, m.id, m.label, m.free as u8, m.variants.join(",")
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("|");
+                let changed = sig != self.models_sig;
+                self.models_sig = sig;
                 self.free_models = models;
                 self.models_loaded = true;
-                self.emit(Evt::Models(self.free_models.clone()));
+                if changed {
+                    self.emit(Evt::Models(self.free_models.clone()));
+                }
             }
             Err(e) => {
                 if self.free_models.is_empty() {
                     self.free_models = builtin_models();
                 }
                 self.emit(Evt::Models(self.free_models.clone()));
-                self.emit(Evt::Toast(format!("Не удалось получить список моделей: {e}")));
+                if self.models_reload_until.is_none() {
+                    self.emit(Evt::Toast(format!("Не удалось получить список моделей: {e}")));
+                }
             }
         }
     }
@@ -667,9 +786,14 @@ impl Worker {
             .unwrap_or(false);
         let sig = messages_sig(&raw, busy);
         if sig != self.cur_msgs_sig {
+            let was_busy = self.cur_busy;
             self.cur_msgs_sig = sig;
             self.cur_busy = busy;
             self.cur_messages = raw.clone();
+            if was_busy && !busy {
+                // Pick up freshly spent tokens once the engine settles.
+                self.stats_kick_at = Some(Instant::now() + Duration::from_millis(1200));
+            }
             let slim: Vec<Value> = raw.iter().map(slim_message).collect();
             self.emit(Evt::Current {
                 sid: sid.clone(),
@@ -1281,11 +1405,39 @@ impl Worker {
                     }
                 }
                 if self.api.is_some() {
-                    if !self.models_loaded {
+                    if let Some(until) = self.models_reload_until {
+                        if Instant::now() >= until {
+                            self.models_reload_until = None;
+                            self.last_models_poll = None;
+                        }
+                    }
+                    let poll_due = self
+                        .last_models_poll
+                        .map(|t| t.elapsed() >= Duration::from_millis(650))
+                        .unwrap_or(true);
+                    if !self.models_loaded || (self.models_reload_until.is_some() && poll_due) {
+                        self.last_models_poll = Some(Instant::now());
                         self.load_models();
                     }
                     self.refresh_sessions(false);
                     self.refresh_current();
+                    let stale = match self.last_stats {
+                        None => true,
+                        Some(t) => t.elapsed() >= Duration::from_secs(20),
+                    };
+                    let kicked = self
+                        .stats_kick_at
+                        .map(|t| Instant::now() >= t)
+                        .unwrap_or(false);
+                    if stale || kicked {
+                        self.stats_kick_at = None;
+                        if self.stats_probing && stale && kicked {
+                            // A probe is still running; retry on a later tick.
+                            self.stats_kick_at = Some(Instant::now() + Duration::from_millis(800));
+                        } else {
+                            self.request_stats();
+                        }
+                    }
                 }
                 self.refresh_warp();
             }
@@ -1368,13 +1520,13 @@ impl Worker {
                     Err(e) => self.emit(Evt::Toast(format!("Не удалось создать чат: {e}"))),
                 }
             }
-            Cmd::SendPrompt { sid, model, text } => {
+            Cmd::SendPrompt { sid, model, text, files } => {
                 let Some(api) = self.api.clone() else {
                     self.emit(Evt::Toast("Движок недоступен.".to_string()));
                     return true;
                 };
                 let text = text.trim().to_string();
-                if text.is_empty() {
+                if text.is_empty() && files.is_empty() {
                     return true;
                 }
                 let sid = match sid.or_else(|| self.current_sid.clone()) {
@@ -1424,16 +1576,95 @@ impl Worker {
                         self.cur_model = Some(model.clone());
                     }
                 }
-                match api.prompt(&sid, &text) {
+                match api.prompt_with_files(&sid, &text, &files) {
                     Ok(_) => {
                         self.cur_msgs_sig.clear();
-                        self.emit(Evt::Toast("Запрос отправлен.".to_string()));
+                        self.emit(
+                            Evt::Toast(
+                                if files.is_empty() {
+                                    "Запрос отправлен."
+                                } else {
+                                    "Запрос с вложениями отправлен."
+                                }
+                                .to_string(),
+                            ),
+                        );
                     }
                     Err(e) => {
                         self.emit(Evt::Toast(format!("Не удалось отправить: {e}")));
                         let slim: Vec<Value> = self.cur_messages.iter().map(slim_message).collect();
                         self.emit(Evt::Current { sid, messages: slim, busy: false });
                     }
+                }
+            }
+            Cmd::AddProvider { name, base_url, api_key, models } => {
+                let Some(api) = self.api.clone() else {
+                    self.emit(Evt::ProviderResult {
+                        ok: false,
+                        message: "Движок недоступен.".to_string(),
+                    });
+                    return true;
+                };
+                match crate::provider::add_provider(&name, &base_url, &api_key, &models) {
+                    Ok((_id, display)) => {
+                        self.models_sig.clear();
+                        self.models_reload_until =
+                            Some(Instant::now() + Duration::from_secs(10));
+                        self.last_models_poll = None;
+                        match api.reload_locations() {
+                            Ok(_) => self.emit(Evt::ProviderResult {
+                                ok: true,
+                                message: format!(
+                                    "Провайдер «{display}» подключён · моделей: {}",
+                                    models.len()
+                                ),
+                            }),
+                            Err(e) => self.emit(Evt::ProviderResult {
+                                ok: false,
+                                message: format!(
+                                    "Провайдер записан в opencode.json, но движок не перечитал конфиг: {e}"
+                                ),
+                            }),
+                        }
+                    }
+                    Err(e) => self.emit(Evt::ProviderResult {
+                        ok: false,
+                        message: e,
+                    }),
+                }
+            }
+            Cmd::RemoveProvider { id } => {
+                let Some(api) = self.api.clone() else {
+                    self.emit(Evt::ProviderResult {
+                        ok: false,
+                        message: "Движок недоступен.".to_string(),
+                    });
+                    return true;
+                };
+                match crate::provider::remove_provider(&id) {
+                    Ok(display) => {
+                        if let Err(e) = api.reload_locations() {
+                            self.emit(Evt::ProviderResult {
+                                ok: false,
+                                message: format!(
+                                    "Удалён из opencode.json, но движок не перечитал конфиг: {e}"
+                                ),
+                            });
+                            return true;
+                        }
+                        self.models_sig.clear();
+                        self.models_reload_until =
+                            Some(Instant::now() + Duration::from_secs(10));
+                        self.last_models_poll = None;
+                        self.emit(Evt::ProviderResult {
+                            ok: true,
+                            message: format!("Провайдер «{display}» удалён"),
+                        });
+                    }
+                    Err(e) => self.emit(Evt::ProviderResult {
+                        ok: false,
+                        message: e,
+                    }),
                 }
             }
             Cmd::StopSession => {
@@ -1618,6 +1849,15 @@ impl Worker {
                             "X-VPN отключается только перезапуском (кнопка Connect / Reset)."
                                 .to_string(),
                         ));
+                    }
+                }
+            }
+            Cmd::StatsDone(stats) => {
+                self.stats_probing = false;
+                if let Some(st) = stats {
+                    if self.stats.as_ref() != Some(&st) {
+                        self.stats = Some(st.clone());
+                        self.emit(Evt::Stats(st));
                     }
                 }
             }

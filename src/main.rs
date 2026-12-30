@@ -14,6 +14,8 @@ mod api;
 mod app;
 mod context;
 mod engine;
+mod paste;
+mod provider;
 mod sound;
 mod updater;
 mod vpn;
