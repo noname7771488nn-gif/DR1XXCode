@@ -494,8 +494,8 @@ namespace DR1XXCodeSetup
     internal sealed class SlimProgress : Control
     {
         private int _value;
-        public Color TrackColor = Color.FromArgb(228, 233, 238);
-        public Color FillColor = Color.FromArgb(96, 152, 172);
+        public Color TrackColor = Color.FromArgb(224, 232, 236);
+        public Color FillColor = Color.FromArgb(72, 186, 168);
 
         public int Value
         {
@@ -548,14 +548,14 @@ namespace DR1XXCodeSetup
 
     internal static class Ui
     {
-        public static readonly Color HeaderBack = Color.FromArgb(26, 36, 44);
-        public static readonly Color HeaderLine = Color.FromArgb(48, 66, 78);
-        public static readonly Color HeaderSub = Color.FromArgb(158, 182, 194);
-        public static readonly Color Accent = Color.FromArgb(122, 184, 200);
-        public static readonly Color AccentDeep = Color.FromArgb(96, 152, 172);
-        public static readonly Color Ink = Color.FromArgb(30, 38, 44);
-        public static readonly Color Body = Color.FromArgb(70, 82, 92);
-        public static readonly Color Muted = Color.FromArgb(112, 122, 132);
+        public static readonly Color HeaderBack = Color.FromArgb(9, 21, 33);
+        public static readonly Color HeaderLine = Color.FromArgb(35, 66, 78);
+        public static readonly Color HeaderSub = Color.FromArgb(173, 201, 209);
+        public static readonly Color Accent = Color.FromArgb(110, 231, 205);
+        public static readonly Color AccentDeep = Color.FromArgb(64, 178, 162);
+        public static readonly Color Ink = Color.FromArgb(27, 36, 43);
+        public static readonly Color Body = Color.FromArgb(68, 82, 92);
+        public static readonly Color Muted = Color.FromArgb(110, 124, 134);
         public static readonly Color FooterBack = Color.FromArgb(245, 247, 249);
         public static readonly Color CardBack = Color.FromArgb(243, 246, 248);
         public static readonly Color CardBorder = Color.FromArgb(220, 228, 233);
@@ -629,74 +629,99 @@ namespace DR1XXCodeSetup
             return l;
         }
 
-        public static Panel BuildHeader(string subtitle, Icon icon, float s, out int height)
+        private sealed class HeaderPanel : Panel
         {
-            int hh = Px(104, s);
+            public HeaderPanel()
+            {
+                DoubleBuffered = true;
+                SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint |
+                         ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+            }
+        }
+
+        private static Image LoadArtwork(string name)
+        {
+            try
+            {
+                using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+                {
+                    if (stream == null) return null;
+                    using (Image loaded = Image.FromStream(stream))
+                    {
+                        return new Bitmap(loaded);
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private static void DrawCover(Graphics g, Image image, Rectangle area)
+        {
+            float scale = Math.Max((float)area.Width / image.Width, (float)area.Height / image.Height);
+            float sw = area.Width / scale;
+            float sh = area.Height / scale;
+            float sx = (image.Width - sw) / 2f;
+            float sy = (image.Height - sh) / 2f;
+            g.DrawImage(image, area, sx, sy, sw, sh, GraphicsUnit.Pixel);
+        }
+
+        public static Panel BuildHeader(string subtitle, float s, out int height)
+        {
+            int hh = Px(132, s);
             height = hh;
-            int barX = Px(28, s);
-            int barY = Px(26, s);
-            int barW = Px(4, s);
-            int barH = Px(52, s);
-            Panel header = new Panel();
+            Panel header = new HeaderPanel();
             header.Dock = DockStyle.Top;
             header.Height = hh;
             header.BackColor = HeaderBack;
+
+            Image sky = LoadArtwork("setup-sky.png");
+            Image app = LoadArtwork("DR1XXCode.png");
             header.Paint += delegate(object sender, PaintEventArgs e)
             {
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Graphics g = e.Graphics;
+                Rectangle area = new Rectangle(0, 0, header.ClientSize.Width, header.ClientSize.Height);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                if (sky != null)
+                {
+                    DrawCover(g, sky, area);
+                }
+                int scrimW = Math.Max(2, (int)(header.ClientSize.Width * 0.64f));
+                using (LinearGradientBrush scrim = new LinearGradientBrush(
+                    new Point(0, 0), new Point(scrimW, 0),
+                    Color.FromArgb(238, 9, 21, 33), Color.FromArgb(0, 9, 21, 33)))
+                {
+                    g.FillRectangle(scrim, new Rectangle(0, 0, scrimW, header.ClientSize.Height));
+                }
                 using (Pen pen = new Pen(HeaderLine))
                 {
-                    e.Graphics.DrawLine(pen, 0, header.Height - 1, header.Width, header.Height - 1);
+                    g.DrawLine(pen, 0, header.ClientSize.Height - 1, header.ClientSize.Width, header.ClientSize.Height - 1);
                 }
-                using (SolidBrush sb = new SolidBrush(Accent))
-                using (GraphicsPath gp = RoundRect(new Rectangle(barX, barY, barW, barH), barW / 2))
+
+                int left = Px(26, s);
+                int iconSize = Px(60, s);
+                int iconY = (header.ClientSize.Height - iconSize) / 2;
+                if (app != null)
                 {
-                    e.Graphics.FillPath(sb, gp);
+                    g.DrawImage(app, new Rectangle(left, iconY, iconSize, iconSize));
+                }
+                int tx = left + iconSize + Px(17, s);
+                int tw = Math.Max(Px(60, s), header.ClientSize.Width - tx - Px(22, s));
+                Rectangle titleRect = new Rectangle(tx, Px(31, s), tw, Px(42, s));
+                Rectangle subRect = new Rectangle(tx + Px(1, s), Px(72, s), tw, Px(26, s));
+                TextFormatFlags flags = TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+                    TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+                using (Font titleFont = new Font("Segoe UI", 21f, FontStyle.Bold))
+                using (Font subFont = new Font("Segoe UI", 10f))
+                {
+                    TextRenderer.DrawText(g, Core.Product, titleFont, titleRect, Color.FromArgb(244, 248, 249), flags);
+                    TextRenderer.DrawText(g, subtitle, subFont, subRect, HeaderSub, flags);
                 }
             };
-
-            int left = Px(46, s);
-            int iconSize = Px(58, s);
-            int rightPad = Px(28, s);
-            Label title = MakeLabel(
-                Core.Product,
-                new Font("Segoe UI", 20f, FontStyle.Bold),
-                Color.FromArgb(242, 246, 248),
-                new Rectangle(left, Px(16, s), 320, Px(44, s)));
-            title.AutoEllipsis = true;
-            Label sub = MakeLabel(
-                subtitle,
-                new Font("Segoe UI", 10f),
-                HeaderSub,
-                new Rectangle(left + Px(1, s), Px(62, s), 320, Px(26, s)));
-            sub.AutoEllipsis = true;
-            header.Controls.Add(title);
-            header.Controls.Add(sub);
-
-            PictureBox pic = null;
-            if (icon != null)
-            {
-                pic = new PictureBox();
-                pic.Image = icon.ToBitmap();
-                pic.SizeMode = PictureBoxSizeMode.Zoom;
-                pic.Size = new Size(iconSize, iconSize);
-                pic.BackColor = Color.Transparent;
-                header.Controls.Add(pic);
-            }
-            EventHandler layout = delegate(object sender, EventArgs e)
-            {
-                int tw = Math.Max(80, header.ClientSize.Width - left - iconSize - rightPad - Px(18, s));
-                title.Width = tw;
-                sub.Width = tw;
-                if (pic != null)
-                {
-                    pic.Location = new Point(
-                        header.ClientSize.Width - rightPad - iconSize + Px(4, s),
-                        Math.Max(0, (header.ClientSize.Height - iconSize) / 2));
-                }
-            };
-            header.Resize += layout;
-            layout(header, EventArgs.Empty);
             return header;
         }
 
@@ -794,7 +819,7 @@ namespace DR1XXCodeSetup
             int innerW = W - pad * 2;
 
             int headerH;
-            Panel header = Ui.BuildHeader("Установка для Windows  ·  версия " + Core.Version, Ui.LoadAppIcon(), s, out headerH);
+            Panel header = Ui.BuildHeader("Установка для Windows  ·  версия " + Core.Version, s, out headerH);
             Controls.Add(header);
 
             Button pri;
@@ -1047,7 +1072,7 @@ namespace DR1XXCodeSetup
             int innerW = W - pad * 2;
 
             int headerH;
-            Panel header = Ui.BuildHeader("Удаление программы  ·  версия " + Core.Version, Ui.LoadAppIcon(), s, out headerH);
+            Panel header = Ui.BuildHeader("Удаление программы  ·  версия " + Core.Version, s, out headerH);
             Controls.Add(header);
 
             Button pri;

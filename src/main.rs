@@ -30,12 +30,15 @@ fn main() -> eframe::Result<()> {
     // Test hook: lets a second, isolated instance run side by side (own
     // window title, own data dir) without touching the user's running app.
     let title = std::env::var("DR1XXCODE_WINDOW_TITLE").unwrap_or_else(|_| "DR1XXCode".to_string());
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/DR1XXCode.png"))
+        .expect("bundled DR1XXCode icon");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_decorations(false)
             .with_inner_size([1280.0, 680.0])
             .with_min_inner_size([1020.0, 620.0])
             .with_position([0.0, 0.0])
+            .with_icon(icon)
             .with_title(title.clone()),
         ..Default::default()
     };

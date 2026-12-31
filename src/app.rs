@@ -3438,6 +3438,8 @@ pub struct App {
     star_chat_msgs: Vec<(bool, String)>,
     star_reply_idx: usize,
     theme_changed: bool,
+    brand_marks: [egui::TextureHandle; 2],
+    about_cover: Option<egui::TextureHandle>,
     // ---- Star pet (art + settings extracted from Shield Protocol 2.1) ----
     star_tex: Vec<Option<egui::TextureHandle>>,
     /// Cached texture for the custom color: (normalized `#rrggbb`, texture).
@@ -3529,6 +3531,16 @@ pub struct App {
 }
 
 impl App {
+    fn artwork(ctx: &egui::Context, name: &str, png: &[u8]) -> egui::TextureHandle {
+        let image = image::load_from_memory(png).expect("bundled DR1XXCode artwork").to_rgba8();
+        let size = [image.width() as usize, image.height() as usize];
+        let options = egui::TextureOptions {
+            mipmap_mode: Some(egui::TextureFilter::Linear),
+            ..egui::TextureOptions::LINEAR
+        };
+        ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), options)
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let prefs = load_prefs();
         set_theme(prefs.effective_theme());
@@ -3547,6 +3559,9 @@ impl App {
             _ => None,
         };
         let (model_favorites, model_recent) = load_model_prefs();
+        // Visual-check hook: opens a dialog on an isolated launch so screenshots
+        // do not depend on synthetic keyboard input.
+        let open_about = std::env::var_os("DR1XXCODE_SHOW_ABOUT").is_some();
         Self {
             backend,
             sessions: Vec::new(),
@@ -3625,12 +3640,17 @@ impl App {
             prefs,
             appearance_open: false,
             star_pop: false,
-            about_pop: false,
+            about_pop: open_about,
             star_chat_open: false,
             star_chat_input: String::new(),
             star_chat_msgs: Vec::new(),
             star_reply_idx: 0,
             theme_changed: false,
+            brand_marks: [
+                Self::artwork(&cc.egui_ctx, "brand-light", include_bytes!("../assets/mark.png")),
+                Self::artwork(&cc.egui_ctx, "brand-ink", include_bytes!("../assets/mark-ink.png")),
+            ],
+            about_cover: None,
             star_tex: vec![None; STAR_COLORS.len()],
             star_custom_tex: None,
             star_hex_input: String::new(),
@@ -3670,7 +3690,7 @@ impl App {
             prev_busy: false,
             warp_anim: 0.0,
             star_pop_anim: 0.0,
-            about_anim: 0.0,
+            about_anim: if open_about { 1.0 } else { 0.0 },
             star_chat_anim: 0.0,
             sidebar_anim: 0.0,
             picker_anim: 0.0,
@@ -11536,6 +11556,11 @@ impl App {
         let mut open_releases = false;
         let mut check = false;
         let mut install = false;
+        let mut close = false;
+        let cover = self.about_cover.get_or_insert_with(|| {
+            Self::artwork(ctx, "aurora-cover", include_bytes!("../assets/cover.png"))
+        }).id();
+        let width = 448.0;
         egui::Area::new(egui::Id::new("drx_about_pop"))
             .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, [0.0,(1.0 - e) * 8.0])
@@ -11548,51 +11573,43 @@ impl App {
                     .shadow(popover_shadow())
                     .inner_margin(egui::Margin::same(18))
                     .show(ui, |ui| {
-                        ui.set_width(310.0);
+                        ui.set_width(width);
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 8.0);
+                        let (header, _) = ui.allocate_exact_size(egui::vec2(width, 32.), Sense::hover());
+                        ui.painter().text(header.left_center(), Align2::LEFT_CENTER,
+                            "О программе", font_semibold(16.), text_strong());
+                        let x = egui::Rect::from_center_size(header.right_center() - egui::vec2(16., 0.), egui::vec2(32., 32.));
+                        let resp = ui.interact(x, ui.scope_id().with("about_close"), Sense::click());
+                        if resp.hovered() || resp.has_focus() { ui.painter().rect_filled(x, 7., hover_overlay()); }
+                        paint_icon(ui.painter(), x.center(), Icon::Close, text_muted());
+                        close = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Закрыть · Esc").clicked();
+                        ui.add(egui::Image::new((cover, egui::vec2(width, width * 5. / 16.)))
+                            .corner_radius(10).alt_text("DR1XXCode · Северное сияние"));
+                        ui.add_space(4.);
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            let (br, _) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
-                            let p = ui.painter();
-                            p.rect_filled(br, 11.0, bg());
-                            p.rect_stroke(
-                                br,
-                                11.0,
-                                Stroke::new(1.0, border()),
-                                egui::StrokeKind::Inside,
-                            );
-                            p.text(br.center(), Align2::CENTER_CENTER, "DR", font_semibold(11.5), accent());
-                            ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 2.0;
-                                ui.label(RichText::new("DR1XXCode").size(15.0).strong().color(text_strong()));
-                                ui.label(
-                                    RichText::new(format!(
-                                        "LUMINA · версия {}",
-                                        crate::updater::APP_VERSION
-                                    ))
-                                    .size(11.0)
-                                    .color(meta_gray()),
-                                );
+                            ui.label(RichText::new("LUMINA").font(font_semibold(14.)).color(text_strong()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(RichText::new(format!("Версия {}", crate::updater::APP_VERSION)).size(12.).color(text_faint()));
                             });
                         });
-                        ui.add_space(2.0);
                         ui.label(
                             RichText::new(
-                                "Клиент OpenCode для работы над проектами, кодом и документами.",
+                                "Настольный клиент OpenCode для работы с кодом и документами.",
                             )
-                            .size(12.0)
+                            .size(13.0)
                             .color(text_muted()),
                         );
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if soft_button(ui, "GitHub-репозиторий", false, true) {
+                            if soft_button(ui, "Исходный код", false, true) {
                                 open_repo = true;
                             }
                             if soft_button(ui, "Релизы", false, true) {
                                 open_releases = true;
                             }
                         });
-                        let (sep, _) = ui.allocate_exact_size(egui::vec2(310.0, 1.0), Sense::hover());
+                        ui.add_space(4.);
+                        let (sep, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), Sense::hover());
                         ui.painter().line_segment(
                             [
                                 egui::pos2(sep.left(), sep.center().y),
@@ -11600,7 +11617,7 @@ impl App {
                             ],
                             Stroke::new(1.0, border()),
                         );
-                        ui.label(RichText::new("Обновления").size(10.8).strong().color(meta_gray()));
+                        ui.label(RichText::new("Обновления").font(font_semibold(13.)).color(text_strong()));
                         if let Some(pct) = self.update_downloading {
                             ui.label(
                                 RichText::new(format!("Скачиваю установщик… {pct}%"))
@@ -11608,7 +11625,7 @@ impl App {
                                     .color(accent()),
                             );
                             let (bar, _) =
-                                ui.allocate_exact_size(egui::vec2(310.0, 6.0), Sense::hover());
+                                ui.allocate_exact_size(egui::vec2(width, 6.0), Sense::hover());
                             let p = ui.painter();
                             p.rect_filled(bar, 3.0, track());
                             let fw = (bar.width() * pct as f32 / 100.0).max(6.0);
@@ -11658,11 +11675,6 @@ impl App {
                                 check = true;
                             }
                         }
-                        ui.label(
-                            RichText::new("Установщик и обновления публикуются в GitHub Releases.")
-                                .size(10.0)
-                                .color(text_faint()),
-                        );
                     });
             });
         if open_repo {
@@ -11679,7 +11691,7 @@ impl App {
             self.update_error = None;
             self.send(Cmd::CheckUpdate);
         }
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.about_pop = false;
             self.play_sfx(crate::sound::Sfx::Close);
         }

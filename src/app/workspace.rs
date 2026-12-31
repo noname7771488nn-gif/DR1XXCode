@@ -345,20 +345,12 @@ impl App {
                 if wide {
                     let brand = Rect::from_min_max(at(12., 12.), at(w - 48., 48.));
                     let back = ui.interact(brand, ui.id().with("home"), Sense::click());
-                    let c = at(28., 30.);
-                    // Twin slashes echo the two Xs in the wordmark.
-                    for x in [-4., 2.] {
-                        p.add(egui::Shape::convex_polygon(
-                            vec![
-                                c + vec2(x - 4., 7.),
-                                c + vec2(x + 1., -7.),
-                                c + vec2(x + 5., -7.),
-                                c + vec2(x, 7.),
-                            ],
-                            if x < 0. { text_strong() } else { text_faint() },
-                            Stroke::NONE,
-                        ));
-                    }
+                    p.image(
+                        self.brand_marks[is_light() as usize].id(),
+                        Rect::from_center_size(at(28., 30.), vec2(29., 29.)),
+                        Rect::from_min_max(pos2(0., 0.), pos2(1., 1.)),
+                        Color32::WHITE,
+                    );
                     line(
                         &p,
                         Rect::from_min_max(at(46., 12.), at(w - 44., 48.)),

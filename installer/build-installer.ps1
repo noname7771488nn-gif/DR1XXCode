@@ -53,6 +53,8 @@ $zip = Join-Path $build "payload.zip"
 $source = Join-Path $here "src\Installer.cs"
 $manifest = Join-Path $here "src\app.manifest"
 $icon = Join-Path $root "assets\DR1XXCode.ico"
+$appArt = Join-Path $root "assets\DR1XXCode.png"
+$headerArt = Join-Path $root "assets\setup-sky.png"
 
 function Write-Step([string]$Text) {
   Write-Host ""
@@ -68,7 +70,7 @@ if (-not (Test-Path -LiteralPath $csc)) {
   $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe"
 }
 if (-not (Test-Path -LiteralPath $csc)) { throw "csc.exe (.NET Framework 4.x) was not found." }
-foreach ($file in @($source, $manifest, $icon)) {
+foreach ($file in @($source, $manifest, $icon, $appArt, $headerArt)) {
   if (-not (Test-Path -LiteralPath $file)) { throw "Missing file: $file" }
 }
 Write-Ok "csc: $csc"
@@ -124,7 +126,9 @@ $common = @(
   "/reference:System.IO.Compression.FileSystem.dll",
   "/reference:System.ServiceProcess.dll",
   "/win32manifest:$manifest",
-  "/win32icon:$icon"
+  "/win32icon:$icon",
+  "/resource:$appArt,DR1XXCode.png",
+  "/resource:$headerArt,setup-sky.png"
 )
 $uninstallerStage = Join-Path $stage "DR1XXCode-Uninstall.exe"
 & $csc @common /target:winexe /define:UNINSTALLER "/out:$uninstallerStage" $source

@@ -68,7 +68,7 @@ def add_source_tree(tf, prefix):
     add_dir(tf, prefix)
     for name in ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE", "README.md"):
         add_file(tf, os.path.join(ROOT, name), f"{prefix}/{name}")
-    for sub in ("src", "assets"):
+    for sub in ("src", "assets", "scripts"):
         base = os.path.join(ROOT, sub)
         add_dir(tf, f"{prefix}/{sub}")
         for dirpath, dirnames, filenames in os.walk(base):
