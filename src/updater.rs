@@ -206,8 +206,11 @@ pub fn fetch_latest() -> UpdateInfo {
         Ok(c) => c,
         Err(e) => return fallback(Some(e)),
     };
+    // List releases instead of `/releases/latest`: GitHub excludes prereleases
+    // from the "latest" endpoint, while a beta release must still be visible
+    // to the in-app update check and to the "you have the latest version" line.
     let api = format!(
-        "https://api.github.com/repos/{}/releases/latest",
+        "https://api.github.com/repos/{}/releases?per_page=20",
         GITHUB_REPO
     );
     let resp = match client
@@ -230,9 +233,20 @@ pub fn fetch_latest() -> UpdateInfo {
             )));
         }
     };
-    let val: Value = match resp.json::<Value>() {
+    let list: Value = match resp.json::<Value>() {
         Ok(v) => v,
         Err(e) => return fallback(Some(format!("ответ GitHub не разобран: {e}"))),
+    };
+    let val: Value = match list
+        .as_array()
+        .and_then(|arr| {
+            arr.iter()
+                .find(|r| !r.get("draft").and_then(Value::as_bool).unwrap_or(false))
+        })
+        .cloned()
+    {
+        Some(v) => v,
+        None => return fallback(Some("на GitHub ещё нет опубликованных релизов".to_string())),
     };
     let mut tag = val
         .get("tag_name")
