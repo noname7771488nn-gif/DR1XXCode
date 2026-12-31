@@ -35,16 +35,16 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("DR1XXCode")]
 [assembly: AssemblyCompany("DR1XXCode")]
 [assembly: AssemblyDescription("DR1XXCode installer")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0-beta")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyInformationalVersion("1.0.1")]
 
 namespace DR1XXCodeSetup
 {
     internal static class Core
     {
         public const string Product = "DR1XXCode";
-        public const string Version = "1.0.0-beta";
+        public const string Version = "1.0.1";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DR1XXCode";
         public const string AppKey = @"Software\DR1XXCode";
         public const string PayloadResource = "payload.zip";
@@ -472,13 +472,81 @@ namespace DR1XXCodeSetup
             scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
         }
 
+        [DllImport("shell32.dll")]
+        private static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+        private const int SHCNE_ASSOCCHANGED = 0x08000000;
+        private const int SHCNE_UPDATEITEM = 0x00002000;
+        private const uint SHCNF_IDLIST = 0x0000;
+        private const uint SHCNF_PATHW = 0x0005;
+
+        private static void RunHidden(string file, string args, int waitMs)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo(file, args);
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.WindowStyle = ProcessWindowStyle.Hidden;
+                using (Process p = Process.Start(psi))
+                {
+                    if (p != null) p.WaitForExit(waitMs);
+                }
+            }
+            catch (Exception e) { Log("icon cache helper failed: " + file + " " + args + ": " + e.Message); }
+        }
+
+        /// <summary>
+        /// Force Windows Explorer to drop stale shortcut icons after an upgrade:
+        /// touch the new .ico/.exe, notify the shell for associations and both
+        /// shortcuts, then ask ie4uinit to rebuild the icon cache.
+        /// </summary>
+        public static void RefreshShellIcons(string dir)
+        {
+            string iconPath = Path.Combine(dir, IconFile);
+            string exePath = Path.Combine(dir, MainExe);
+            string[] touched = new string[] { iconPath, exePath, StartMenuShortcut(), DesktopShortcut() };
+            DateTime stamp = DateTime.UtcNow.AddSeconds(2);
+            foreach (string path in touched)
+            {
+                try
+                {
+                    if (File.Exists(path)) File.SetLastWriteTimeUtc(path, stamp);
+                }
+                catch (Exception e) { Log("icon touch failed: " + path + ": " + e.Message); }
+            }
+            // Best-effort Windows 10/11 icon cache rebuild. Both commands are
+            // harmless when the build does not implement one of the switches.
+            RunHidden("ie4uinit.exe", "-show", 3500);
+            RunHidden("ie4uinit.exe", "-ClearIconCache", 3500);
+            try
+            {
+                SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, IntPtr.Zero, IntPtr.Zero);
+                foreach (string lnk in new string[] { StartMenuShortcut(), DesktopShortcut() })
+                {
+                    if (!File.Exists(lnk)) continue;
+                    IntPtr p = Marshal.StringToHGlobalUni(lnk);
+                    try { SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, p, IntPtr.Zero); }
+                    finally { Marshal.FreeHGlobal(p); }
+                }
+                Log("shell icon cache refresh requested");
+            }
+            catch (Exception e) { Log("SHChangeNotify failed: " + e.Message); }
+        }
+
         public static void CreateShortcuts(string dir)
         {
             string target = Path.Combine(dir, MainExe);
             string iconPath = Path.Combine(dir, IconFile);
             string icon = (File.Exists(iconPath) ? iconPath : target) + ",0";
+            try
+            {
+                if (File.Exists(iconPath)) File.SetLastWriteTimeUtc(iconPath, DateTime.UtcNow.AddSeconds(1));
+            }
+            catch { }
             CreateShortcut(StartMenuShortcut(), target, "", dir, icon, Product);
             CreateShortcut(DesktopShortcut(), target, "", dir, icon, Product);
+            RefreshShellIcons(dir);
         }
 
         public static void DeleteShortcuts()
@@ -500,7 +568,8 @@ namespace DR1XXCodeSetup
                 key.SetValue("DisplayName", Product);
                 key.SetValue("DisplayVersion", Version);
                 key.SetValue("Publisher", Product);
-                key.SetValue("DisplayIcon", Path.Combine(dir, MainExe) + ",0");
+                string iconPath = Path.Combine(dir, IconFile);
+                key.SetValue("DisplayIcon", (File.Exists(iconPath) ? iconPath : Path.Combine(dir, MainExe)) + ",0");
                 key.SetValue("InstallLocation", dir);
                 key.SetValue("UninstallString", "\"" + uninstaller + "\"");
                 key.SetValue("QuietUninstallString", "\"" + uninstaller + "\" --silent");
@@ -956,7 +1025,7 @@ namespace DR1XXCodeSetup
             int innerW = W - pad * 2;
 
             int headerH;
-            Panel header = Ui.BuildHeader("Установка для Windows  ·  бета " + Core.Version, s, out headerH);
+            Panel header = Ui.BuildHeader("Установка для Windows  ·  " + Core.Version, s, out headerH);
             Controls.Add(header);
 
             Button pri;

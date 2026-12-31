@@ -22,7 +22,7 @@
 set -euo pipefail
 
 APP_NAME="DR1XXCode"
-VERSION="1.0.0-beta"
+VERSION="1.0.1"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 SILENT=0

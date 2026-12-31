@@ -1695,6 +1695,7 @@ fn tool_label(name: &str) -> String {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Icon {
     Back,
+    Attach,
     Library,
     Settings,
     Focus,
@@ -1747,6 +1748,29 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
         Icon::Back => {
             p.add(egui::Shape::line(vec![c + egui::vec2(-1., -5.), c + egui::vec2(-6., 0.), c + egui::vec2(-1., 5.)], s));
             p.line_segment([c - egui::vec2(6., 0.), c + egui::vec2(6., 0.)], s);
+        }
+        Icon::Attach => {
+            // Paperclip (Lucide-style 24px path sampled and scaled to 12px).
+            let pts: [(f32, f32); 77] = [
+                (5.66, -0.57), (0.15, 4.94), (-0.20, 5.25), (-0.60, 5.52), (-1.02, 5.72),
+                (-1.46, 5.88), (-1.93, 5.97), (-2.40, 6.00), (-2.87, 5.97), (-3.33, 5.88),
+                (-3.78, 5.72), (-4.20, 5.52), (-4.59, 5.25), (-4.94, 4.94), (-5.25, 4.59),
+                (-5.52, 4.20), (-5.72, 3.78), (-5.88, 3.33), (-5.97, 2.87), (-6.00, 2.40),
+                (-5.97, 1.93), (-5.88, 1.46), (-5.72, 1.02), (-5.52, 0.60), (-5.25, 0.20),
+                (-4.94, -0.15), (0.20, -5.29), (0.43, -5.50), (0.70, -5.67), (0.98, -5.81),
+                (1.27, -5.92), (1.58, -5.98), (1.90, -6.00), (2.21, -5.98), (2.52, -5.92),
+                (2.82, -5.82), (3.10, -5.68), (3.36, -5.50), (3.60, -5.30), (3.80, -5.06),
+                (3.98, -4.80), (4.12, -4.52), (4.22, -4.22), (4.28, -3.91), (4.30, -3.60),
+                (4.28, -3.28), (4.22, -2.97), (4.12, -2.68), (3.98, -2.39), (3.81, -2.13),
+                (3.60, -1.90), (-1.55, 3.25), (-1.67, 3.35), (-1.80, 3.44), (-1.94, 3.51),
+                (-2.09, 3.56), (-2.25, 3.59), (-2.40, 3.60), (-2.56, 3.59), (-2.71, 3.56),
+                (-2.86, 3.51), (-3.00, 3.44), (-3.13, 3.35), (-3.25, 3.25), (-3.36, 3.13),
+                (-3.44, 3.00), (-3.51, 2.86), (-3.56, 2.71), (-3.59, 2.55), (-3.60, 2.40),
+                (-3.59, 2.24), (-3.56, 2.09), (-3.51, 1.94), (-3.44, 1.80), (-3.36, 1.67),
+                (-3.25, 1.55), (1.84, -3.54),
+            ];
+            let line: Vec<egui::Pos2> = pts.iter().map(|(x, y)| c + egui::vec2(*x, *y)).collect();
+            p.add(egui::Shape::line(line, Stroke::new(1.4, color)));
         }
         Icon::Library => {
             for x in [-6., -2., 2.] {
@@ -3714,8 +3738,18 @@ pub struct App {
     /// Shield modal view: false = Simple (Usage Shield overview), true = Advanced.
     shield_advanced: bool,
     /// Selected Shield Mode card: 0 = X-VPN, 1 = NoDramaVPN,
-    /// 2 = WARP Direct, 3 = WARP Direct V2.
+    /// 2 = WARP Direct, 3 = Auto, 4 = WARP Direct V2, 5 = Off.
     shield_card: u8,
+    /// Advanced view tab: 0 overview, 1 VPN & SSH, 2 proxy, 3 pool & Tor, 4 log.
+    shield_tab: usize,
+    /// WARP protocol selection: 0 auto, 1 WireGuard (UDP), 2 MASQUE.
+    warp_protocol: u8,
+    shield_rotate_identity: bool,
+    shield_egress_enabled: bool,
+    shield_failover: Vec<String>,
+    shield_max_rotations: u32,
+    shield_cooldown: u32,
+    shield_scope: usize,
     /// X-VPN / NoDramaVPN status and action state from the worker.
     shield: ShieldState,
     _last_len: usize,
@@ -3883,6 +3917,13 @@ impl App {
         // Visual-check hook: opens a dialog on an isolated launch so screenshots
         // do not depend on synthetic keyboard input.
         let open_about = std::env::var_os("DR1XXCODE_SHOW_ABOUT").is_some();
+        let open_shield = std::env::var_os("DR1XXCODE_SHOW_SHIELD").is_some();
+        let shield_adv_hook = std::env::var_os("DR1XXCODE_SHIELD_ADVANCED").is_some();
+        let shield_tab_hook = std::env::var("DR1XXCODE_SHIELD_TAB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(4);
         Self {
             backend,
             sessions: Vec::new(),
@@ -3932,7 +3973,7 @@ impl App {
             appear_anim: 0.0,
             sidebar_open: false,
             context_open: false,
-            warp_open: false,
+            warp_open: open_shield,
             shield_visible_sent: false,
             tabs: Vec::new(),
             search: String::new(),
@@ -3953,8 +3994,21 @@ impl App {
             focus_composer: true,
             work: workspace::Workspace::load(),
             mask_ip: true,
-            shield_advanced: false,
-            shield_card: 3,
+            shield_advanced: shield_adv_hook,
+            shield_card: 4,
+            shield_tab: shield_tab_hook,
+            warp_protocol: 0,
+            shield_rotate_identity: true,
+            shield_egress_enabled: true,
+            shield_failover: vec![
+                "cloudflare-warp".into(),
+                "wireguard".into(),
+                "warp-direct-v2".into(),
+                "direct".into(),
+            ],
+            shield_max_rotations: 90,
+            shield_cooldown: 3,
+            shield_scope: 0,
             shield: ShieldState::default(),
             _last_len: 0,
             hwnd: 0,
@@ -4009,7 +4063,7 @@ impl App {
             update_downloading: None,
             update_launching: None,
             prev_busy: false,
-            warp_anim: 0.0,
+            warp_anim: if open_shield { 1.0 } else { 0.0 },
             star_pop_anim: 0.0,
             about_anim: if open_about { 1.0 } else { 0.0 },
             star_chat_anim: 0.0,
@@ -6455,7 +6509,7 @@ impl App {
         let mut stop_clicked = false;
         let mut model_clicked = false;
         let mut variant_clicked = false;
-        let mut prompts = false;
+        let mut attach_clicked = false;
         let mut variant_rect = egui::Rect::NOTHING;
         let mut auto_jb_toggle_clicked = false;
         let mut auto_jb_edit_clicked = false;
@@ -6645,11 +6699,11 @@ impl App {
                             variant_slot + 2.0 + auto_w + 2.0 + egress_w + 2.0 + 32.0;
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
-                            if icon_button(ui, Icon::Library, text_muted(), 28., hover_overlay())
-                                .on_hover_text("Шаблоны запросов")
+                            if icon_button(ui, Icon::Attach, text_muted(), 28., hover_overlay())
+                                .on_hover_text("Прикрепить файлы с компьютера")
                                 .clicked()
                             {
-                                prompts = true;
+                                attach_clicked = true;
                             }
                             let m_resp = model_selector_widget(
                                 ui,
@@ -6882,9 +6936,28 @@ impl App {
                 self.play_sfx(crate::sound::Sfx::Open);
             }
         }
-        if prompts {
-            self.toggle_palette();
-            self.palette_query = "Подсказка".into();
+        if attach_clicked {
+            let ctx = ui.ctx().clone();
+            match crate::paste::pick_files() {
+                Ok(paths) => {
+                    for path in paths {
+                        match crate::paste::read_file(&path) {
+                            Ok(f) => {
+                                if self.nav_page != NavPage::Home {
+                                    self.go_page(NavPage::Home);
+                                }
+                                self.push_attachment(&ctx, f);
+                                self.focus_composer = true;
+                            }
+                            Err(err) => {
+                                self.show_toast(format!("Не удалось прикрепить файл: {err}"));
+                            }
+                        }
+                    }
+                }
+                Err(err) => self.show_toast(format!("Выбор файлов: {err}")),
+            }
+            ctx.request_repaint();
         }
         if submit_clicked
             || (send_now && (!self.input.trim().is_empty() || !self.attachments.is_empty()) && !self.busy)
@@ -9309,14 +9382,11 @@ fn provider_field(
     }
 
     /// Shell of the "Usage Shield & Auto-Reset" dialog: fixed header (title,
-    /// setup pill, Simple|Advanced switch, close), scrollable body and the
-    /// footer ("Config stored locally in …" + Done).
+    /// setup pill, Simple|Advanced switch, close), scrollable body and footer.
     fn render_shield_modal(&mut self, ui: &mut egui::Ui, modal_w: f32, close: &mut bool) {
-        // ---- Header
         let (header_rect, _) = ui.allocate_exact_size(egui::vec2(modal_w, 104.0), Sense::hover());
         self.paint_shield_header(ui, header_rect, close);
 
-        // ---- Scrollable body (clipped above the footer, like olliEcode)
         let body_h = 424.0_f32;
         ui.allocate_ui_with_layout(
             egui::vec2(modal_w, body_h),
@@ -9348,7 +9418,6 @@ fn provider_field(
             },
         );
 
-        // ---- Footer
         let (footer_rect, _) =
             ui.allocate_exact_size(egui::vec2(modal_w, 56.0), Sense::hover());
         let p = ui.painter().clone();
@@ -9407,7 +9476,6 @@ fn provider_field(
         let left = rect.left();
         let top = rect.top();
 
-        // ---- Title
         let title_g = p.layout_no_wrap(
             "Usage Shield & Auto-Reset".to_string(),
             font_semibold(14.6),
@@ -9419,7 +9487,6 @@ fn provider_field(
             text_strong(),
         );
 
-        // ---- Setup pill
         let sel_busy = self.selected_shield_busy();
         let sel_conn = self.selected_shield_connected();
         let pill_label: String = if sel_busy {
@@ -9427,21 +9494,27 @@ fn provider_field(
                 0 => "Restarting X-VPN…".to_string(),
                 1 => "Setting up NoDramaVPN…".to_string(),
                 2 => "Setting up WARP Direct…".to_string(),
-                _ => "Setting up WARP…".to_string(),
+                3 => "Switching Auto route…".to_string(),
+                4 => "Setting up WARP…".to_string(),
+                _ => "Shield Off".to_string(),
             }
         } else if sel_conn {
             match self.shield_card {
                 0 => "X-VPN Connected".to_string(),
                 1 => "NoDramaVPN Connected".to_string(),
                 2 => "WARP Direct Connected".to_string(),
-                _ => "WARP Connected".to_string(),
+                3 => "Auto Connected".to_string(),
+                4 => "WARP Connected".to_string(),
+                _ => "Shield Off".to_string(),
             }
         } else {
             match self.shield_card {
                 0 => "Click to Setup X-VPN".to_string(),
                 1 => "Click to Setup NoDramaVPN".to_string(),
                 2 => "Click to Setup WARP Direct".to_string(),
-                _ => "Click to Setup WARP".to_string(),
+                3 => "Click to Setup Auto".to_string(),
+                4 => "Click to Setup WARP".to_string(),
+                _ => "Shield Off".to_string(),
             }
         };
         let pill_g = p.layout_no_wrap(pill_label, font_semibold(11.8), accent());
@@ -9470,6 +9543,8 @@ fn provider_field(
             warning()
         } else if sel_conn {
             success()
+        } else if self.shield_card == 5 {
+            text_faint()
         } else {
             accent()
         };
@@ -9489,9 +9564,10 @@ fn provider_field(
             .on_hover_text("Быстрая настройка выбранного режима Shield Mode")
             .clicked()
         {
-            if !sel_busy {
+            if !sel_busy && self.shield_card != 5 {
                 if sel_conn {
                     self.shield_advanced = true;
+                    self.shield_tab = 1;
                 } else {
                     self.connect_selected_shield();
                 }
@@ -9587,13 +9663,13 @@ fn provider_field(
 
         // ---- Subtitle
         let subtitle = if self.shield_advanced {
-            "Advanced: raw WARP Direct and WARP Direct V2 details — profiles, rotation settings, used IPs and connection history."
+            "Advanced: routing chain, failover order, VPN / WireGuard pools and rotation limits."
         } else {
             "Already set up automatically. When OpenCode hits a usage limit, DR1XXCode resets your limit and continues your chat—while keeping Freebuff safe on a steady connection."
         };
         let sub_col = shield_text_body();
         let mut sub_job = egui::text::LayoutJob::default();
-        sub_job.wrap.max_width = 800.0;
+        sub_job.wrap.max_width = 810.0;
         let sub_fmt = egui::TextFormat {
             font_id: FontId::new(13.1, FontFamily::Proportional),
             color: sub_col,
@@ -9611,7 +9687,8 @@ fn provider_field(
             0 => self.shield.xvpn_busy,
             1 => self.shield.drama_busy.is_some(),
             2 => self.old_status.busy,
-            _ => self.v2_status.busy,
+            3 | 4 => self.v2_status.busy,
+            _ => false,
         }
     }
 
@@ -9620,7 +9697,8 @@ fn provider_field(
             0 => self.shield.xvpn.connected,
             1 => self.shield.drama.connected,
             2 => self.old_status.connected,
-            _ => self.v2_status.connected,
+            3 | 4 => self.v2_status.connected,
+            _ => false,
         }
     }
 
@@ -9639,21 +9717,20 @@ fn provider_field(
     }
 
     fn select_shield_card(&mut self, card: u8) {
-        self.shield_card = card.min(3);
+        self.shield_card = card.min(5);
         let mode = shield_mode_for_card(self.shield_card).to_string();
         self.shield.mode = mode.clone();
         self.send(Cmd::ShieldSetMode(mode));
-        let name = match self.shield_card {
-            0 => "X-VPN + Auto Reset",
-            1 => "NoDramaVPN + Auto Reset",
-            2 => "WARP Direct + Auto Reset",
-            _ => "WARP Direct V2 + Auto Reset",
-        };
-        self.show_toast(format!("Выбран режим {name}"));
+        let name = shield_card_name(self.shield_card);
+        if self.shield_card == 5 {
+            self.show_toast("Shield выключен — запросы идут напрямую".to_string());
+        } else {
+            self.show_toast(format!("Выбран режим {name}"));
+        }
     }
 
     fn connect_selected_shield(&mut self) {
-        if self.shield_card >= 2 && !self.engine_ok {
+        if self.shield_card >= 2 && self.shield_card <= 4 && !self.engine_ok {
             self.show_toast("Движок ещё не готов — подождите пару секунд".to_string());
             return;
         }
@@ -9695,14 +9772,23 @@ fn provider_field(
                 self.send(Cmd::ShieldConnectNow);
                 self.show_toast("WARP Direct: подключаюсь…".to_string());
             }
-            _ => {
+            3 => {
+                self.send(Cmd::ShieldConnectNow);
+                self.show_toast("Auto: WARP → WireGuard VPN Pool → прямой маршрут…".to_string());
+            }
+            4 => {
                 self.send(Cmd::ShieldConnectNow);
                 self.show_toast("WARP Direct V2: ищу новый чистый IP…".to_string());
             }
+            _ => self.show_toast("Shield выключен — выберите режим Shield Mode".to_string()),
         }
     }
 
     fn reset_now_shield(&mut self) {
+        if self.shield_card == 5 {
+            self.show_toast("Shield выключен — выберите режим Shield Mode".to_string());
+            return;
+        }
         if self.shield_card >= 2 && !self.engine_ok {
             self.show_toast("Движок ещё не готов — подождите пару секунд".to_string());
             return;
@@ -9712,6 +9798,7 @@ fn provider_field(
             0 => "X-VPN: перезапуск на TCP и продолжение чата…",
             1 => "NoDramaVPN: переподключение и продолжение чата…",
             2 => "WARP Direct: смена IP и сброс лимита…",
+            3 => "Auto (WARP + WireGuard): смена маршрута и сброс лимита…",
             _ => "WARP Direct V2: смена IP и сброс лимита…",
         };
         self.show_toast(msg.to_string());
@@ -9765,19 +9852,27 @@ fn provider_field(
                     "Тест подключения: WARP Direct не подключён (Setup Needed)".to_string()
                 }
             }
-            _ => {
+            3 => {
+                if self.v2_status.connected {
+                    "Тест подключения: Auto (WARP + WireGuard) активен".to_string()
+                } else {
+                    "Тест подключения: Auto не подключён (Setup Needed)".to_string()
+                }
+            }
+            4 => {
                 if self.v2_status.connected {
                     "Тест подключения: WARP Direct V2 активен".to_string()
                 } else {
                     "Тест подключения: WARP Direct V2 не подключён (Setup Needed)".to_string()
                 }
             }
+            _ => "Тест подключения: Shield выключен — прямой маршрут".to_string(),
         };
         self.show_toast(msg);
     }
 
     fn one_click_warp(&mut self) {
-        if self.selected_shield_busy() {
+        if self.selected_shield_busy() || self.shield_card == 5 {
             return;
         }
         if self.selected_shield_connected() {
@@ -9786,6 +9881,7 @@ fn provider_field(
                 0 => "X-VPN",
                 1 => "NoDramaVPN",
                 2 => "WARP Direct",
+                3 => "Auto (WARP + WireGuard)",
                 _ => "WARP Direct V2",
             };
             self.show_toast(format!("{name} уже подключён — проверяю соединение…"));
@@ -9794,7 +9890,6 @@ fn provider_field(
         }
     }
 
-    /// One-line status hint for the selected Shield Mode card.
     fn shield_status_hint(&self) -> Option<String> {
         match self.shield_card {
             0 => {
@@ -9809,38 +9904,24 @@ fn provider_field(
                     return Some("X-VPN: проверяю…".to_string());
                 }
                 if !st.installed {
-                    return Some(
-                        "X-VPN не установлен. Установите X-VPN из Microsoft Store, затем нажмите «One-Click Install WARP»."
-                            .to_string(),
-                    );
+                    return Some("X-VPN не установлен. Установите X-VPN из Microsoft Store, затем нажмите «One-Click Install WARP».".to_string());
                 }
                 if st.connected {
                     let proto = st.protocol.clone().unwrap_or_else(|| "TCP".to_string());
-                    return Some(format!(
-                        "X-VPN подключён · Protocol → {proto} · при лимите перезапускается на TCP и продолжает чат"
-                    ));
+                    return Some(format!("X-VPN подключён · Protocol → {proto} · при лимите перезапускается на TCP и продолжает чат"));
                 }
                 if st.running {
-                    return Some(
-                        "X-VPN запущен, но не подключён. Нажмите «One-Click Install WARP», чтобы перезапустить его на TCP."
-                            .to_string(),
-                    );
+                    return Some("X-VPN запущен, но не подключён. Нажмите «Reset Limit Now», чтобы перезапустить его на TCP.".to_string());
                 }
-                Some(
-                    "X-VPN не запущен. Нажмите «One-Click Install WARP», чтобы запустить и подключить его на TCP."
-                        .to_string(),
-                )
+                Some("X-VPN не запущен. Нажмите «Reset Limit Now», чтобы запустить и подключить его на TCP.".to_string())
             }
             1 => {
                 if let Some(busy) = self.shield.drama_busy.as_deref() {
-                    return Some(
-                        match busy {
-                            "setup" => "NoDramaVPN: настраиваю помощника…",
-                            "disconnect" => "NoDramaVPN: отключаю…",
-                            _ => "NoDramaVPN: подключаюсь… (может занять до пары минут)",
-                        }
-                        .to_string(),
-                    );
+                    return Some(match busy {
+                        "setup" => "NoDramaVPN: настраиваю помощника…",
+                        "disconnect" => "NoDramaVPN: отключаю…",
+                        _ => "NoDramaVPN: подключаюсь… (может занять до пары минут)",
+                    }.to_string());
                 }
                 if let Some(err) = self.shield.drama_error.as_ref().filter(|e| !e.is_empty()) {
                     return Some(format!("NoDramaVPN: {err}"));
@@ -9853,36 +9934,17 @@ fn provider_field(
                     return Some("NoDramaVPN не установлен на этом ПК.".to_string());
                 }
                 if st.needs_setup && !st.bridge_ready {
-                    return Some(
-                        "NoDramaVPN: нужна разовая настройка помощника (Windows запросит права администратора)."
-                            .to_string(),
-                    );
+                    return Some("NoDramaVPN: нужна разовая настройка помощника (Windows запросит права администратора).".to_string());
                 }
                 if st.connected {
                     let proto = st.protocol.clone().unwrap_or_else(|| "Shadow".to_string());
                     let loc = st.location.clone().unwrap_or_else(|| "Auto".to_string());
-                    let server = st
-                        .server_name
-                        .as_ref()
-                        .map(|s| format!(" · {s}"))
-                        .unwrap_or_default();
-                    return Some(format!(
-                        "NoDramaVPN подключён · {proto} · локация {loc}{server} · при лимите переподключается и продолжает чат"
-                    ));
+                    return Some(format!("NoDramaVPN подключён · {proto} · локация {loc} · при лимите переподключается и продолжает чат"));
                 }
                 if st.connecting {
                     return Some("NoDramaVPN: подключается…".to_string());
                 }
-                if st.running {
-                    return Some(
-                        "NoDramaVPN запущен, но не подключён. Нажмите «One-Click Install WARP», чтобы подключить его."
-                            .to_string(),
-                    );
-                }
-                Some(
-                    "NoDramaVPN не запущен. «One-Click Install WARP» запустит и подключит его (Shadow / OpenVPN TCP, локация Auto)."
-                        .to_string(),
-                )
+                Some("NoDramaVPN не подключён. Нажмите «Reset Limit Now», чтобы подключить его (Shadow / OpenVPN TCP, локация Auto).".to_string())
             }
             2 => {
                 if self.old_status.busy {
@@ -9890,144 +9952,132 @@ fn provider_field(
                 } else if self.old_status.connected {
                     Some("WARP Direct подключён · при лимите регистрирует новый WARP и продолжает чат".to_string())
                 } else {
-                    Some("WARP Direct не подключён. Нажмите «Reset Limit Now» или «One-Click Install WARP», чтобы подключить выбранный режим.".to_string())
+                    Some("WARP Direct не подключён. Нажмите «Reset Limit Now» или «One-Click Install WARP».".to_string())
                 }
             }
-            _ => {
+            3 => {
+                if self.v2_status.busy {
+                    Some("Auto (WARP + WireGuard): WARP → WireGuard VPN Pool → прямой маршрут…".to_string())
+                } else if self.v2_status.connected {
+                    Some("Auto подключён · Cloudflare WARP + WireGuard first, then automatic failover · при лимите меняет маршрут и продолжает чат".to_string())
+                } else {
+                    Some("Auto не подключён. Нажмите «Reset Limit Now» или «One-Click Install WARP»: сначала WARP, затем WireGuard VPN Pool, затем прямой маршрут.".to_string())
+                }
+            }
+            4 => {
                 if self.v2_status.busy {
                     Some("WARP Direct V2: ищу новый чистый IP…".to_string())
                 } else if self.v2_status.connected {
                     Some("WARP Direct V2 подключён · при лимите меняет IP и продолжает чат".to_string())
                 } else {
-                    Some("WARP Direct V2 не подключён. Нажмите «Reset Limit Now» или «One-Click Install WARP», чтобы подключить выбранный режим.".to_string())
+                    Some("WARP Direct V2 не подключён. Нажмите «Reset Limit Now» или «One-Click Install WARP».".to_string())
                 }
             }
+            _ => Some("Shield выключен · запросы идут напрямую через обычный интернет".to_string()),
         }
     }
 
-    /// Simple view: hero summary, zero-setup banner and the 2x2 Shield Mode grid.
-    fn render_shield_simple(&mut self, ui: &mut egui::Ui, width: f32) {
+    /// Connection summary card shared by Simple and Advanced views.
+    fn render_shield_hero(&mut self, ui: &mut egui::Ui, width: f32) {
         let st_v2 = self.v2_status.clone();
         let st_old = self.old_status.clone();
-        let v2_sel = self.shield_card == 3;
-        let st = if v2_sel { st_v2.clone() } else { st_old.clone() };
+        let st = if self.shield_card == 2 { st_old.clone() } else { st_v2.clone() };
         let busy = self.selected_shield_busy();
-        let selected_connected = self.selected_shield_connected();
+        let _connected = self.selected_shield_connected();
 
-        // ================= Hero card =================
         let (hero_rect, _) = ui.allocate_exact_size(egui::vec2(width, 106.0), Sense::hover());
+        let p = ui.painter().clone();
+        p.rect_filled(hero_rect, 12.0, shield_hero_bg());
+        p.rect_stroke(
+            hero_rect,
+            12.0,
+            Stroke::new(1.0, shield_hero_border()),
+            egui::StrokeKind::Inside,
+        );
+        let hx = hero_rect.left();
+        let hy = hero_rect.top();
+        let label_col = shield_text_muted();
+        let soft_col = shield_text_muted();
+
+        p.text(
+            egui::pos2(hx + 16.0, hy + 19.5),
+            Align2::LEFT_TOP,
+            "PRIVACY & CONNECTION",
+            font_semibold(11.3),
+            label_col,
+        );
+        let hide_label = if self.mask_ip {
+            "Hidden (Active)"
+        } else {
+            "Visible (Active)"
+        };
+        let hide_g = p.layout_no_wrap(hide_label.to_string(), font_semibold(15.0), text_strong());
+        p.galley(
+            egui::pos2(hx + 16.0, hy + 45.5),
+            hide_g.clone(),
+            text_strong(),
+        );
+        let main_cy = hy + 45.5 + hide_g.size().y * 0.5;
+
+        let show_txt = if self.mask_ip { "Show IP" } else { "Hide IP" };
+        let show_g = p.layout_no_wrap(show_txt.to_string(), font_semibold(11.0), accent());
+        let show_x = hx + 16.0 + hide_g.size().x + 10.0;
+        let show_y = main_cy - show_g.size().y * 0.5;
+        let show_rect = egui::Rect::from_min_size(
+            egui::pos2(show_x - 3.0, show_y - 3.0),
+            show_g.size() + egui::vec2(6.0, 6.0),
+        );
+        let show_resp = ui.interact(show_rect, ui.id().with("shield_show_ip"), Sense::click());
+        p.galley(egui::pos2(show_x, show_y), show_g.clone(), accent());
+        if show_resp.hovered() {
+            let y = show_y + show_g.size().y - 0.5;
+            p.line_segment(
+                [egui::pos2(show_x, y), egui::pos2(show_x + show_g.size().x, y)],
+                Stroke::new(1.0, accent()),
+            );
+        }
+        if show_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Показать или скрыть IP")
+            .clicked()
         {
-            let p = ui.painter().clone();
-            p.rect_filled(hero_rect, 12.0, shield_hero_bg());
-            p.rect_stroke(
-                hero_rect,
-                12.0,
-                Stroke::new(1.0, shield_hero_border()),
-                egui::StrokeKind::Inside,
-            );
-            let hx = hero_rect.left();
-            let hy = hero_rect.top();
-            let label_col = shield_text_muted();
-            let soft_col = shield_text_muted();
+            self.mask_ip = !self.mask_ip;
+        }
 
-            // ---- Left column: privacy & connection
-            p.text(
-                egui::pos2(hx + 16.0, hy + 19.5),
-                Align2::LEFT_TOP,
-                "Приватность и соединение",
-                font_semibold(11.3),
-                label_col,
-            );
-            let hide_label = if self.mask_ip {
-                "Hidden (Active)"
-            } else {
-                "Visible (Active)"
-            };
-            let hide_g = p.layout_no_wrap(hide_label.to_string(), font_semibold(15.0), text_strong());
-            p.galley(
-                egui::pos2(hx + 16.0, hy + 45.5),
-                hide_g.clone(),
-                text_strong(),
-            );
-            let main_cy = hy + 45.5 + hide_g.size().y * 0.5;
+        let otp_col = if self.mask_ip { text_strong() } else { shield_text_muted() };
+        let otp_g = p.layout_no_wrap("OTP".to_string(), font_semibold(9.8), otp_col);
+        let chip_rect = egui::Rect::from_min_size(
+            egui::pos2(show_rect.right() + 6.0, main_cy - 9.0),
+            egui::vec2(otp_g.size().x + 12.0, 18.0),
+        );
+        p.rect_filled(
+            chip_rect,
+            5.0,
+            if self.mask_ip { shield_pill_bg() } else { mix(shield_hero_bg(), bg(), 0.35) },
+        );
+        p.galley(
+            egui::pos2(
+                chip_rect.center().x - otp_g.size().x * 0.5,
+                chip_rect.center().y - otp_g.size().y * 0.5,
+            ),
+            otp_g,
+            otp_col,
+        );
+        let ua_col = shield_text_muted();
+        let ua_g = p.layout_no_wrap("UA".to_string(), font_semibold(10.2), ua_col);
+        p.galley(
+            egui::pos2(chip_rect.right() + 8.0, main_cy - ua_g.size().y * 0.5),
+            ua_g,
+            ua_col,
+        );
 
-            // Show IP / Hide IP link
-            let show_txt = if self.mask_ip { "Show IP" } else { "Hide IP" };
-            let show_g = p.layout_no_wrap(show_txt.to_string(), font_semibold(11.0), accent());
-            let show_x = hx + 16.0 + hide_g.size().x + 10.0;
-            let show_y = main_cy - show_g.size().y * 0.5;
-            let show_rect = egui::Rect::from_min_size(
-                egui::pos2(show_x - 3.0, show_y - 3.0),
-                show_g.size() + egui::vec2(6.0, 6.0),
-            );
-            let show_resp = ui.interact(show_rect, ui.id().with("shield_show_ip"), Sense::click());
-            p.galley(egui::pos2(show_x, show_y), show_g.clone(), accent());
-            if show_resp.hovered() {
-                let y = show_y + show_g.size().y - 0.5;
-                p.line_segment(
-                    [egui::pos2(show_x, y), egui::pos2(show_x + show_g.size().x, y)],
-                    Stroke::new(1.0, accent()),
-                );
-            }
-            if show_resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Показать или скрыть IP")
-                .clicked()
-            {
-                self.mask_ip = !self.mask_ip;
-            }
-
-            // OTP chip
-            let otp_col = if self.mask_ip {
-                text_strong()
-            } else {
-                shield_text_muted()
-            };
-            let otp_g = p.layout_no_wrap("OTP".to_string(), font_semibold(9.8), otp_col);
-            let chip_rect = egui::Rect::from_min_size(
-                egui::pos2(show_rect.right() + 6.0, main_cy - 9.0),
-                egui::vec2(otp_g.size().x + 12.0, 18.0),
-            );
-            p.rect_filled(
-                chip_rect,
-                5.0,
-                if self.mask_ip {
-                    shield_pill_bg()
-                } else {
-                    mix(shield_hero_bg(), bg(), 0.35)
-                },
-            );
-            p.galley(
-                egui::pos2(
-                    chip_rect.center().x - otp_g.size().x * 0.5,
-                    chip_rect.center().y - otp_g.size().y * 0.5,
-                ),
-                otp_g,
-                otp_col,
-            );
-            // UA (subtle)
-            let ua_col = shield_text_muted();
-            let ua_g = p.layout_no_wrap("UA".to_string(), font_semibold(10.2), ua_col);
-            p.galley(
-                egui::pos2(
-                    chip_rect.right() + 8.0,
-                    main_cy - ua_g.size().y * 0.5,
-                ),
-                ua_g,
-                ua_col,
-            );
-
-            // Verified line (for X-VPN / NoDramaVPN it shows the live status of
-            // that driver instead of the WARP trace).
-            let verify = if self.shield_card == 0 {
+        let verify = match self.shield_card {
+            0 => {
                 let x = &self.shield.xvpn;
                 if !x.checked {
                     "Checking X-VPN…".to_string()
                 } else if x.connected {
-                    format!(
-                        "X-VPN connected · Protocol → {}",
-                        x.protocol.clone().unwrap_or_else(|| "TCP".to_string())
-                    )
+                    format!("X-VPN connected · Protocol → {}", x.protocol.clone().unwrap_or_else(|| "TCP".to_string()))
                 } else if !x.installed {
                     "X-VPN is not installed".to_string()
                 } else if x.running {
@@ -10035,7 +10085,8 @@ fn provider_field(
                 } else {
                     "X-VPN is not running".to_string()
                 }
-            } else if self.shield_card == 1 {
+            }
+            1 => {
                 let d = &self.shield.drama;
                 if !d.checked {
                     "Checking NoDramaVPN…".to_string()
@@ -10054,114 +10105,124 @@ fn provider_field(
                 } else {
                     "NoDramaVPN is not running".to_string()
                 }
-            } else if let Some(c) = st.current.as_ref() {
-                format!("Verified {} ago · {}", shield_age(c.at), c.ip)
-            } else if let Some(ip) = st
-                .last_ok
-                .as_ref()
-                .and_then(|v| v.get("ip"))
-                .and_then(|v| v.as_str())
-            {
-                format!("Verified earlier · {ip}")
-            } else {
-                "Click Test Connection to check right now".to_string()
-            };
-            p.text(
-                egui::pos2(hx + 16.0, hy + 74.0),
-                Align2::LEFT_TOP,
-                verify,
-                FontId::new(12.0, FontFamily::Proportional),
-                soft_col,
-            );
-
-            // ---- Right column: shield mode
-            let rx = hx + 307.0;
-            p.text(
-                egui::pos2(rx, hy + 19.5),
-                Align2::LEFT_TOP,
-                "Режим защиты",
-                font_semibold(11.3),
-                label_col,
-            );
-            let mode_title = match self.shield_card {
-                0 => "Automatic · X-VPN (TCP)",
-                1 => "Automatic · NoDramaVPN",
-                2 => "Automatic · WARP Direct",
-                _ => "Automatic · Cloudflare WARP",
-            };
-            p.text(
-                egui::pos2(rx, hy + 45.5),
-                Align2::LEFT_TOP,
-                mode_title,
-                font_semibold(15.0),
-                text_strong(),
-            );
-            let resets = count_resets_last_hour(&st_v2);
-            let mode_word = if self.settings.auto_on_limit {
-                "Auto mode"
-            } else {
-                "Manual mode"
-            };
-            let sub_right = if busy {
-                format!("Rotating IP… · {resets} resets this hour")
-            } else {
-                format!("{mode_word} · {resets} resets this hour")
-            };
-            p.text(
-                egui::pos2(rx, hy + 74.0),
-                Align2::LEFT_TOP,
-                sub_right,
-                FontId::new(12.0, FontFamily::Proportional),
-                soft_col,
-            );
-
-            // ---- Buttons
-            let test_rect = egui::Rect::from_min_size(
-                egui::pos2(hx + 552.7, hy + 40.0),
-                egui::vec2(124.0, 29.0),
-            );
-            let reset_rect = egui::Rect::from_min_size(
-                egui::pos2(hx + width - 16.3 - 121.4, hy + 41.0),
-                egui::vec2(121.4, 29.0),
-            );
-            let test_resp = shield_btn(
-                ui,
-                ui.id().with("shield_test_conn"),
-                test_rect,
-                "Test Connection",
-                false,
-                true,
-                12.2,
-            );
-            if test_resp
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Проверить соединение и статус выбранного режима")
-                .clicked()
-            {
-                self.test_connection_shield();
             }
-            let reset_enabled = !busy && (self.engine_ok || self.shield_card <= 1);
-            let reset_label = if busy { "Resetting…" } else { "Reset Limit Now" };
-            let reset_resp = shield_btn(
-                ui,
-                ui.id().with("shield_reset_now"),
-                reset_rect,
-                reset_label,
-                true,
-                reset_enabled,
-                12.2,
-            );
-            if reset_enabled
-                && reset_resp
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .on_hover_text("Сбросить лимит выбранным режимом и продолжить чат")
-                    .clicked()
-            {
-                self.reset_now_shield();
+            5 => "Direct connection · Shield paused".to_string(),
+            _ => {
+                if let Some(c) = st.current.as_ref() {
+                    if self.shield_card == 3 {
+                        format!("Verified {} ago · {} · WARP + WireGuard", shield_age(c.at), c.ip)
+                    } else {
+                        format!("Verified {} ago · {}", shield_age(c.at), c.ip)
+                    }
+                } else if let Some(ip) = st.last_ok.as_ref().and_then(|v| v.get("ip")).and_then(|v| v.as_str()) {
+                    format!("Verified earlier · {ip}")
+                } else {
+                    "Click Test Connection to check right now".to_string()
+                }
             }
+        };
+        p.text(
+            egui::pos2(hx + 16.0, hy + 76.0),
+            Align2::LEFT_TOP,
+            verify,
+            FontId::new(11.8, FontFamily::Proportional),
+            soft_col,
+        );
+
+        let rx = hx + 307.0;
+        p.text(
+            egui::pos2(rx, hy + 19.5),
+            Align2::LEFT_TOP,
+            "SHIELD MODE",
+            font_semibold(11.3),
+            label_col,
+        );
+        let mode_title = match self.shield_card {
+            0 => "Automatic · X-VPN (TCP)",
+            1 => "Automatic · NoDramaVPN",
+            2 => "Automatic · WARP Direct",
+            3 => "Automatic · WARP + WireGuard",
+            4 => "Automatic · WARP Direct V2",
+            _ => "Shield Off · Direct",
+        };
+        p.text(
+            egui::pos2(rx, hy + 45.0),
+            Align2::LEFT_TOP,
+            mode_title,
+            font_semibold(14.4),
+            text_strong(),
+        );
+        let resets = count_resets_last_hour(&st_v2);
+        let mode_word = if self.shield_card == 5 {
+            "Shield paused"
+        } else if self.settings.auto_on_limit {
+            "Auto mode"
+        } else {
+            "Manual mode"
+        };
+        let sub_right = if busy {
+            format!("Rotating route… · {resets} resets this hour")
+        } else {
+            format!("{mode_word} · {resets} resets this hour")
+        };
+        p.text(
+            egui::pos2(rx, hy + 74.0),
+            Align2::LEFT_TOP,
+            sub_right,
+            FontId::new(12.0, FontFamily::Proportional),
+            soft_col,
+        );
+
+        let test_rect = egui::Rect::from_min_size(
+            egui::pos2(hx + 552.7, hy + 40.0),
+            egui::vec2(124.0, 29.0),
+        );
+        let reset_rect = egui::Rect::from_min_size(
+            egui::pos2(hx + width - 16.3 - 121.4, hy + 41.0),
+            egui::vec2(121.4, 29.0),
+        );
+        let test_resp = shield_btn(
+            ui,
+            ui.id().with("shield_test_conn"),
+            test_rect,
+            "Test Connection",
+            false,
+            true,
+            12.2,
+        );
+        if test_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Проверить соединение и статус выбранного режима")
+            .clicked()
+        {
+            self.test_connection_shield();
         }
+        let reset_enabled = !busy && self.shield_card != 5 && (self.engine_ok || self.shield_card <= 1);
+        let reset_label = if busy { "Resetting…" } else { "Reset Limit Now" };
+        let reset_resp = shield_btn(
+            ui,
+            ui.id().with("shield_reset_now"),
+            reset_rect,
+            reset_label,
+            true,
+            reset_enabled,
+            12.2,
+        );
+        if reset_enabled
+            && reset_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Сбросить лимит выбранным режимом и продолжить чат")
+                .clicked()
+        {
+            self.reset_now_shield();
+        }
+    }
 
-        // ================= Zero setup banner =================
+    /// Simple view: hero, zero-setup banner, Shield Mode cards and the
+    /// selected mode details (WARP protocol, auto-restart status, limits).
+    fn render_shield_simple(&mut self, ui: &mut egui::Ui, width: f32) {
+        self.render_shield_hero(ui, width);
+
         ui.add_space(14.0);
         let (ban_rect, _) = ui.allocate_exact_size(egui::vec2(width, 52.0), Sense::hover());
         {
@@ -10198,9 +10259,17 @@ fn provider_field(
             p.galley(egui::pos2(ban_rect.left() + 14.0, ty), g, shield_text_body());
         }
 
-        // ================= Shield Mode card =================
+        // ================= Shield Mode card (2 columns x 4 rows) =================
         ui.add_space(14.0);
-        let (sc_rect, _) = ui.allocate_exact_size(egui::vec2(width, 256.0), Sense::hover());
+        let card_w = 390.0_f32;
+        let card_h = 72.0_f32;
+        let gap_x = 10.7_f32;
+        let gap_y = 10.0_f32;
+        let grid_top = 71.0_f32;
+        let sc_h = grid_top + 4.0 * card_h + 3.0 * gap_y + 14.0;
+        let (sc_rect, _) = ui.allocate_exact_size(egui::vec2(width, sc_h), Sense::hover());
+        let mut card_action: Option<u8> = None;
+        let mut info_toast: Option<&'static str> = None;
         {
             let p = ui.painter().clone();
             p.rect_filled(sc_rect, 12.0, shield_card_bg());
@@ -10225,12 +10294,11 @@ fn provider_field(
                 shield_text_muted(),
             );
 
-            // One-Click Install WARP
             let oc_rect = egui::Rect::from_min_size(
                 egui::pos2(sc_rect.right() - 13.0 - 168.0, sc_rect.top() + 23.0),
                 egui::vec2(168.0, 26.0),
             );
-            let oc_enabled = !self.any_shield_busy();
+            let oc_enabled = !self.any_shield_busy() && self.shield_card != 5;
             let oc_resp = shield_btn(
                 ui,
                 ui.id().with("shield_oneclick"),
@@ -10249,44 +10317,63 @@ fn provider_field(
                 self.one_click_warp();
             }
 
-            // ---- 2x2 grid
-            let card_w = 390.0_f32;
-            let card_h = 80.0_f32;
-            let gap_x = 10.7_f32;
-            let gap_y = 10.5_f32;
             let grid_x = sc_rect.left() + 16.0;
-            let grid_y = sc_rect.top() + 71.0;
-            let defs: [(&str, &str, &str, u8); 4] = [
+            let grid_y = sc_rect.top() + grid_top;
+            let defs: [(&str, &str, &str, Option<u8>); 8] = [
                 (
                     "X-VPN + Auto Reset",
                     "TCP",
-                    "Включает авто-сброс и перезапускает X-VPN на Protocol → TCP после каждого успешного сброса.",
-                    0,
+                    "Авто-сброс и перезапуск X-VPN на Protocol → TCP после каждого успешного сброса.",
+                    Some(0),
                 ),
                 (
                     "NoDramaVPN + Auto Reset",
                     "NoDrama",
-                    "Включает авто-сброс и подключает NoDramaVPN (Shadow или OpenVPN TCP, локация Auto) после каждого успешного сброса.",
-                    1,
+                    "Авто-сброс и подключение NoDramaVPN (Shadow / OpenVPN TCP, локация Auto) после сброса.",
+                    Some(1),
                 ),
                 (
                     "WARP Direct + Auto Reset",
                     "WARP",
-                    "Встроенный Cloudflare WARP через wireproxy: на каждом сбросе подключает сохранённый профиль и продолжает чат.",
-                    2,
+                    "Встроенный Cloudflare WARP через wireproxy: новая регистрация WARP на каждом сбросе.",
+                    Some(2),
+                ),
+                (
+                    "Auto (WARP + WireGuard)",
+                    "Auto · Best",
+                    "Uses Cloudflare WARP + WireGuard first, then automatically fails over to the next route if unavailable or limited.",
+                    Some(3),
                 ),
                 (
                     "WARP Direct V2 + Auto Reset",
                     "V2 · UA",
-                    "Отдельный режим WARP Direct: новая регистрация WARP, чистый IP на каждом сбросе и проверка probe-сессией.",
-                    3,
+                    "Новая регистрация WARP, чистый IP и probe-проверка на каждом сбросе. Использованные IP не повторяются.",
+                    Some(4),
+                ),
+                (
+                    "Cloudflare WARP",
+                    "Not installed",
+                    "Fast Cloudflare privacy tunnel. Recommended primary path for smooth OpenCode limits.",
+                    None,
+                ),
+                (
+                    "Built-in Backup Shield",
+                    "Built-in",
+                    "Zero-setup backup privacy circuit whenever WARP or WireGuard are busy.",
+                    None,
+                ),
+                (
+                    "Turn Shield Off",
+                    "Standard",
+                    "Pause routing and connect directly through your normal internet.",
+                    Some(5),
                 ),
             ];
-            let mut card_action: Option<u8> = None;
             for (i, (title, badge, desc, action)) in defs.iter().enumerate() {
                 let col = i % 2;
                 let row = i / 2;
-                let selected = self.shield_card == *action;
+                let selected = action.map(|a| self.shield_card == a).unwrap_or(false);
+                let informational = action.is_none();
                 let r = egui::Rect::from_min_size(
                     egui::pos2(
                         grid_x + col as f32 * (card_w + gap_x),
@@ -10296,46 +10383,45 @@ fn provider_field(
                 );
                 let resp = ui.interact(r, ui.id().with(("shield_grid_card", i)), Sense::click());
                 let hovered = resp.hovered();
-                let fill = if selected { shield_sel_bg() } else { bg() };
+                let fill = if selected {
+                    shield_sel_bg()
+                } else if informational {
+                    mix(bg(), shield_card_bg(), 0.55)
+                } else if hovered {
+                    mix(bg(), text_strong(), 0.035)
+                } else {
+                    bg()
+                };
                 let stroke = if selected {
                     shield_sel_border()
+                } else if informational {
+                    mix(shield_inner_border(), bg(), 0.35)
                 } else if hovered {
                     shield_pill_border()
                 } else {
                     shield_inner_border()
                 };
-                let p = ui.painter().clone();
-                p.rect_filled(r, 10.0, fill);
-                p.rect_stroke(
+                let p2 = ui.painter().clone();
+                p2.rect_filled(r, 10.0, fill);
+                p2.rect_stroke(
                     r,
                     10.0,
                     Stroke::new(if selected { 1.5 } else { 1.0 }, stroke),
                     egui::StrokeKind::Inside,
                 );
-                let title_col = text_strong();
-                let desc_col = shield_text_body();
-                let badge_bg = if selected {
-                    shield_pill_bg()
-                } else {
-                    shield_card_bg()
-                };
-                let badge_txt = if selected {
-                    text_strong()
-                } else {
-                    shield_text_body()
-                };
-                let tg = p.layout_no_wrap(title.to_string(), font_semibold(12.5), title_col);
-                p.galley(egui::pos2(r.left() + 11.0, r.top() + 11.0), tg, title_col);
-                let bg_g = p.layout_no_wrap(badge.to_string(), font_semibold(9.5), badge_txt);
+                let title_col = if informational { shield_text_muted() } else { text_strong() };
+                let desc_col = if informational { text_faint() } else { shield_text_body() };
+                let badge_bg = if selected { shield_pill_bg() } else { shield_card_bg() };
+                let badge_txt = if selected { text_strong() } else { shield_text_body() };
+                let tg = p2.layout_no_wrap(title.to_string(), font_semibold(12.4), title_col);
+                p2.galley(egui::pos2(r.left() + 11.0, r.top() + 9.5), tg, title_col);
+                let bg_g = p2.layout_no_wrap(badge.to_string(), font_semibold(9.3), badge_txt);
                 let badge_rect = egui::Rect::from_min_size(
-                    egui::pos2(
-                        r.right() - 10.0 - (bg_g.size().x + 11.0),
-                        r.top() + 10.5,
-                    ),
+                    egui::pos2(r.right() - 10.0 - (bg_g.size().x + 11.0), r.top() + 9.0),
                     egui::vec2(bg_g.size().x + 11.0, 17.0),
                 );
-                p.rect_filled(badge_rect, 5.0, badge_bg);
-                p.galley(
+                p2.rect_filled(badge_rect, 5.0, badge_bg);
+                p2.galley(
                     egui::pos2(
                         badge_rect.center().x - bg_g.size().x * 0.5,
                         badge_rect.center().y - bg_g.size().y * 0.5,
@@ -10343,30 +10429,47 @@ fn provider_field(
                     bg_g,
                     badge_txt,
                 );
-                let dg = p.layout(
-                    desc.to_string(),
-                    FontId::new(11.4, FontFamily::Proportional),
-                    desc_col,
-                    card_w - 20.0,
-                );
-                p.galley(egui::pos2(r.left() + 11.0, r.top() + 40.0), dg, desc_col);
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = card_w - 22.0;
+                let dfmt = egui::TextFormat {
+                    font_id: FontId::new(11.0, FontFamily::Proportional),
+                    color: desc_col,
+                    line_height: Some(14.5),
+                    ..Default::default()
+                };
+                job.append(desc, 0.0, dfmt);
+                job.wrap.max_rows = 2;
+                let dg = p2.layout_job(job);
+                p2.galley(egui::pos2(r.left() + 11.0, r.top() + 37.0), dg, desc_col);
 
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let resp = resp.on_hover_text(if selected {
-                    "Выбранный режим Shield Mode"
+                let resp = if informational {
+                    resp.on_hover_text("Информационная карточка")
+                } else if selected {
+                    resp.on_hover_text("Выбранный режим Shield Mode")
                 } else {
-                    "Выбрать этот режим Shield Mode"
-                });
-                if resp.clicked() && !selected {
-                    card_action = Some(*action);
+                    resp.on_hover_text("Выбрать этот режим Shield Mode")
+                };
+                if resp.clicked() {
+                    if let Some(a) = action {
+                        if !selected {
+                            card_action = Some(*a);
+                        }
+                    } else if i == 5 {
+                        info_toast = Some("Внешний Cloudflare WARP не установлен — используйте встроенный WARP Direct.");
+                    } else {
+                        info_toast = Some("Built-in Backup Shield: Auto (WARP + WireGuard) и WARP Direct V2 встроены и готовы к работе.");
+                    }
                 }
             }
-            if let Some(a) = card_action {
-                self.select_shield_card(a);
-            }
+        }
+        if let Some(a) = card_action {
+            self.select_shield_card(a);
+        }
+        if let Some(t) = info_toast {
+            self.show_toast(t.to_string());
         }
 
-        // Status hint for the selected Shield Mode card.
         if let Some(hint) = self.shield_status_hint() {
             ui.add_space(8.0);
             let hint_col = if self.selected_shield_connected() {
@@ -10375,6 +10478,160 @@ fn provider_field(
                 shield_text_muted()
             };
             ui.label(RichText::new(hint).size(11.5).color(hint_col));
+        }
+
+        ui.add_space(12.0);
+        match self.shield_card {
+            2 | 3 | 4 => {
+                self.render_warp_protocol_section(ui, width);
+                ui.add_space(12.0);
+            }
+            _ => {}
+        }
+        if self.shield_card <= 4 {
+            self.render_reset_status_sections(ui, width);
+            ui.add_space(12.0);
+            self.render_simple_limits(ui, width);
+        }
+    }
+
+    /// "Протокол WARP" chooser shown for WARP Direct / Auto / V2.
+    fn render_warp_protocol_section(&mut self, ui: &mut egui::Ui, width: f32) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 174.0), Sense::hover());
+        let p = ui.painter().clone();
+        p.rect_filled(rect, 12.0, shield_card_bg());
+        p.rect_stroke(
+            rect,
+            12.0,
+            Stroke::new(1.0, shield_inner_border()),
+            egui::StrokeKind::Inside,
+        );
+        p.text(
+            egui::pos2(rect.left() + 16.0, rect.top() + 15.0),
+            Align2::LEFT_TOP,
+            "Протокол WARP",
+            font_semibold(13.0),
+            text_strong(),
+        );
+        p.text(
+            egui::pos2(rect.left() + 16.0, rect.top() + 38.0),
+            Align2::LEFT_TOP,
+            "Выбери, как Cloudflare WARP туннелирует трафик. «Автоматически» следует за последним рабочим протоколом.",
+            FontId::new(11.6, FontFamily::Proportional),
+            shield_text_muted(),
+        );
+        let badge_txt = if self.v2_status.connected || self.old_status.connected {
+            "WireGuard · UDP"
+        } else {
+            "Не установлено"
+        };
+        let badge_g = p.layout_no_wrap(badge_txt.to_string(), font_semibold(9.6), accent());
+        let badge_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - 16.0 - (badge_g.size().x + 14.0), rect.top() + 15.0),
+            egui::vec2(badge_g.size().x + 14.0, 19.0),
+        );
+        p.rect_filled(badge_rect, 6.0, shield_pill_bg());
+        p.galley(
+            egui::pos2(badge_rect.center().x - badge_g.size().x * 0.5, badge_rect.center().y - badge_g.size().y * 0.5),
+            badge_g,
+            accent(),
+        );
+
+        let defs: [(&str, &str, &str); 3] = [
+            (
+                "Автоматически (рекомендуется)",
+                "Авто",
+                "Использует протокол, который сработал последним. При сбое WARP переключится и запомнит удачный вариант.",
+            ),
+            (
+                "WireGuard (UDP)",
+                "UDP",
+                "Быстрый UDP-туннель. Лучший выбор, когда сеть пропускает WireGuard и важна задержка.",
+            ),
+            (
+                "MASQUE (HTTP/3)",
+                "HTTP/3",
+                "Туннель HTTP/3. Полезен в сетях, где WireGuard блокируют или ограничивают.",
+            ),
+        ];
+        let gap = 10.0_f32;
+        let cw = (width - 32.0 - 2.0 * gap) / 3.0;
+        let cy = rect.top() + 68.0;
+        let ch = 76.0_f32;
+        for (i, (title, badge, desc)) in defs.iter().enumerate() {
+            let r = egui::Rect::from_min_size(
+                egui::pos2(rect.left() + 16.0 + i as f32 * (cw + gap), cy),
+                egui::vec2(cw, ch),
+            );
+            let selected = if i == 2 { self.warp_protocol == 2 } else { self.warp_protocol == i as u8 };
+            let resp = ui.interact(r, ui.id().with(("shield_proto", i)), Sense::click());
+            let p2 = ui.painter().clone();
+            p2.rect_filled(r, 9.0, if selected { shield_sel_bg() } else { bg() });
+            p2.rect_stroke(
+                r,
+                9.0,
+                Stroke::new(if selected { 1.5 } else { 1.0 }, if selected { shield_sel_border() } else if resp.hovered() { shield_pill_border() } else { shield_inner_border() }),
+                egui::StrokeKind::Inside,
+            );
+            let title_col = if i == 2 { shield_text_muted() } else { text_strong() };
+            let dg = {
+                let mut job = egui::text::LayoutJob::default();
+                job.wrap.max_width = cw - 22.0;
+                let tfm = egui::TextFormat {
+                    font_id: FontId::new(11.0, FontFamily::Proportional),
+                    color: if i == 2 { text_faint() } else { shield_text_body() },
+                    line_height: Some(14.2),
+                    ..Default::default()
+                };
+                job.append(desc, 0.0, tfm);
+                job.wrap.max_rows = 2;
+                p2.layout_job(job)
+            };
+            let tg = p2.layout(title.to_string(), font_semibold(12.2), title_col, cw - 62.0);
+            p2.galley(egui::pos2(r.left() + 10.0, r.top() + 9.0), tg, title_col);
+            let bg_g = p2.layout_no_wrap(badge.to_string(), font_semibold(8.8), shield_text_body());
+            let br = egui::Rect::from_min_size(
+                egui::pos2(r.right() - 8.0 - (bg_g.size().x + 9.0), r.top() + 8.0),
+                egui::vec2(bg_g.size().x + 9.0, 16.0),
+            );
+            p2.rect_filled(br, 4.0, shield_card_bg());
+            p2.galley(
+                egui::pos2(br.center().x - bg_g.size().x * 0.5, br.center().y - bg_g.size().y * 0.5),
+                bg_g,
+                shield_text_body(),
+            );
+            p2.galley(egui::pos2(r.left() + 10.0, r.top() + 40.0), dg, shield_text_body());
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if i <= 1 {
+                    self.warp_protocol = i as u8;
+                    self.show_toast(format!("WARP Protocol: {}", if i == 0 { "Автоматически (WireGuard UDP)" } else { "WireGuard (UDP)" }));
+                } else {
+                    self.show_toast("MASQUE (HTTP/3) пока недоступен в этой сборке — используется WireGuard (UDP).".to_string());
+                }
+            }
+        }
+
+        p.text(
+            egui::pos2(rect.left() + 16.0, rect.top() + 155.0),
+            Align2::LEFT_TOP,
+            "WARP Direct использует WireGuard (UDP) через wireproxy · Auto: WARP → WireGuard VPN Pool → Direct",
+            FontId::new(10.8, FontFamily::Proportional),
+            shield_text_muted(),
+        );
+        let ref_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - 16.0 - 62.0, rect.top() + 151.0),
+            egui::vec2(62.0, 22.0),
+        );
+        let ref_resp = ui.interact(ref_rect, ui.id().with("shield_proto_refresh"), Sense::click());
+        p.text(
+            egui::pos2(ref_rect.center().x, ref_rect.center().y),
+            Align2::CENTER_CENTER,
+            "Обновить",
+            font_semibold(10.8),
+            if ref_resp.hovered() { accent_hover() } else { accent() },
+        );
+        if ref_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.send(Cmd::RefreshWarp);
         }
     }
 
@@ -10390,10 +10647,560 @@ fn provider_field(
             });
     }
 
-    /// Advanced view: X-VPN / NoDramaVPN status cards above the two detailed
-    /// WARP tunnel cards (identity, progress, rotation settings, used IPs and
-    /// connection history).
+    /// Compact auto-restart status cards (X-VPN / NoDramaVPN / WARP Direct).
+    fn render_reset_status_sections(&mut self, ui: &mut egui::Ui, width: f32) {
+        ui.label(RichText::new("Авто-перезапуск").size(12.8).strong().color(text_strong()));
+        ui.add_space(6.0);
+        let col_w = (width - 20.0) / 3.0;
+        let mut do_x_restart = false;
+        let mut do_x_select = false;
+        let mut do_d_connect = false;
+        let mut do_d_disconnect = false;
+        let mut do_d_setup = false;
+        let mut do_d_select = false;
+        let mut do_w_rotate = false;
+        let mut do_w_select = false;
+        let mut do_w_disconnect = false;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            // X-VPN
+            ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                egui::Frame::NONE
+                    .fill(card())
+                    .stroke(Stroke::new(1.0, if self.shield_card == 0 { shield_sel_border() } else { border() }))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(11))
+                    .show(ui, |ui| {
+                        ui.set_min_width((col_w - 24.0).max(200.0));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Авто-перезапуск X-VPN").size(11.8).strong().color(text_strong()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let x = &self.shield.xvpn;
+                                let (txt, col) = if self.shield.xvpn_busy {
+                                    ("Перезапуск…", warning())
+                                } else if !x.checked {
+                                    ("Проверка…", text_faint())
+                                } else if !x.installed {
+                                    ("Не установлен", text_faint())
+                                } else if x.connected {
+                                    ("Подключён", success())
+                                } else {
+                                    ("Не подключён", warning())
+                                };
+                                Self::vpn_badge(ui, txt, col);
+                            });
+                        });
+                        ui.add_space(3.0);
+                        ui.label(RichText::new("Открыть X-VPN, переключить Protocol → TCP, переподключить и свернуть окно после сброса.").size(10.8).color(text_muted()));
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(!self.shield.xvpn_busy, egui::Button::new(RichText::new("Перезапустить TCP").size(11.0))).clicked() {
+                                do_x_restart = true;
+                            }
+                            if ui.add_enabled(self.shield_card != 0, egui::Button::new(RichText::new("Выбрать").size(11.0))).clicked() {
+                                do_x_select = true;
+                            }
+                        });
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(if self.shield_card == 0 { "Выбран · авто-сброс включён" } else { "Не выбран" }).size(10.2).color(text_faint()));
+                    });
+            });
+            // NoDramaVPN
+            ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                egui::Frame::NONE
+                    .fill(card())
+                    .stroke(Stroke::new(1.0, if self.shield_card == 1 { shield_sel_border() } else { border() }))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(11))
+                    .show(ui, |ui| {
+                        ui.set_min_width((col_w - 24.0).max(200.0));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Авто-перезапуск NoDramaVPN").size(11.8).strong().color(text_strong()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let d = &self.shield.drama;
+                                let (txt, col) = if self.shield.drama_busy.is_some() {
+                                    ("Выполняется…", warning())
+                                } else if !d.checked {
+                                    ("Проверка…", text_faint())
+                                } else if !d.installed {
+                                    ("Не установлен", text_faint())
+                                } else if d.needs_setup && !d.bridge_ready {
+                                    ("Нужна настройка", warning())
+                                } else if d.connected {
+                                    ("Подключён", success())
+                                } else {
+                                    ("Отключён", text_faint())
+                                };
+                                Self::vpn_badge(ui, txt, col);
+                            });
+                        });
+                        ui.add_space(3.0);
+                        ui.label(RichText::new("Подключить NoDramaVPN (Shadow или OpenVPN TCP, локация Auto) через помощник после сброса.").size(10.8).color(text_muted()));
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let busy = self.shield.drama_busy.is_some();
+                            if ui.add_enabled(!busy && self.shield.drama.installed, egui::Button::new(RichText::new("Подключить").size(11.0))).clicked() {
+                                do_d_connect = true;
+                            }
+                            if ui.add_enabled(!busy && (self.shield.drama.connected || self.shield.drama.running), egui::Button::new(RichText::new("Отключить").size(11.0))).clicked() {
+                                do_d_disconnect = true;
+                            }
+                            if ui.add_enabled(!busy && self.shield.drama.installed && self.shield.drama.checked, egui::Button::new(RichText::new("Настроить").size(11.0))).clicked() {
+                                do_d_setup = true;
+                            }
+                            if ui.add_enabled(self.shield_card != 1, egui::Button::new(RichText::new("Выбрать").size(11.0))).clicked() {
+                                do_d_select = true;
+                            }
+                        });
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(if self.shield_card == 1 { "Выбран · авто-сброс включён" } else { "Не выбран" }).size(10.2).color(text_faint()));
+                    });
+            });
+            // WARP Direct
+            ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                egui::Frame::NONE
+                    .fill(card())
+                    .stroke(Stroke::new(1.0, if self.shield_card == 2 { shield_sel_border() } else { border() }))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(11))
+                    .show(ui, |ui| {
+                        ui.set_min_width((col_w - 24.0).max(200.0));
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Авто-перезапуск WARP Direct").size(11.8).strong().color(text_strong()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (txt, col) = if self.old_status.busy {
+                                    ("Выполняется…", warning())
+                                } else if self.old_status.connected {
+                                    ("Подключён", success())
+                                } else {
+                                    ("Не подключён", text_faint())
+                                };
+                                Self::vpn_badge(ui, txt, col);
+                            });
+                        });
+                        ui.add_space(3.0);
+                        ui.label(RichText::new("Новая регистрация WARP через wireproxy и чистый IP на каждом сбросе. WARP Direct V2 доступен выше.").size(10.8).color(text_muted()));
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(!self.old_status.busy, egui::Button::new(RichText::new("Сменить IP").size(11.0))).clicked() {
+                                do_w_rotate = true;
+                            }
+                            if ui.add_enabled(!self.old_status.busy && (self.old_status.connected || self.old_status.busy), egui::Button::new(RichText::new("Отключить").size(11.0))).clicked() {
+                                do_w_disconnect = true;
+                            }
+                            if ui.add_enabled(self.shield_card != 2, egui::Button::new(RichText::new("Выбрать").size(11.0))).clicked() {
+                                do_w_select = true;
+                            }
+                        });
+                        ui.add_space(3.0);
+                        ui.label(RichText::new(if self.shield_card == 2 { "Выбран · авто-сброс включён" } else { "Не выбран" }).size(10.2).color(text_faint()));
+                    });
+            });
+        });
+        if do_x_select {
+            self.select_shield_card(0);
+        }
+        if do_x_restart {
+            self.select_shield_card(0);
+            self.send(Cmd::ShieldConnectNow);
+            self.show_toast("X-VPN: перезапуск на Protocol → TCP…".to_string());
+        }
+        if do_d_select {
+            self.select_shield_card(1);
+        }
+        if do_d_connect {
+            self.select_shield_card(1);
+            if self.shield.drama.needs_setup && !self.shield.drama.bridge_ready {
+                self.send(Cmd::DramaSetup);
+                self.show_toast("NoDramaVPN: разовая настройка — подтвердите запрос администратора Windows…".to_string());
+            } else {
+                self.send(Cmd::ShieldConnectNow);
+                self.show_toast("NoDramaVPN: подключаюсь…".to_string());
+            }
+        }
+        if do_d_disconnect {
+            self.send(Cmd::ShieldDisconnect);
+        }
+        if do_d_setup {
+            self.send(Cmd::DramaSetup);
+            self.show_toast("NoDramaVPN: разовая настройка — подтвердите запрос администратора Windows…".to_string());
+        }
+        if do_w_select {
+            self.select_shield_card(2);
+        }
+        if do_w_rotate {
+            self.select_shield_card(2);
+            self.send(Cmd::WarpOldConnect { new_profile: true });
+            self.show_toast("WARP Direct: новая регистрация WARP…".to_string());
+        }
+        if do_w_disconnect {
+            self.send(Cmd::WarpOldDisconnect);
+        }
+    }
+
+    fn render_simple_limits(&mut self, ui: &mut egui::Ui, width: f32) {
+        let resets = self
+            .v2_status
+            .v2
+            .as_ref()
+            .map(|v| {
+                v.history
+                    .iter()
+                    .filter(|h| h.get("at").and_then(|x| x.as_u64()).unwrap_or(0) > 0)
+                    .count()
+            })
+            .unwrap_or(0);
+        egui::Frame::NONE
+            .fill(card())
+            .stroke(Stroke::new(1.0, border()))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width((width - 30.0).max(300.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Лимиты OpenCode").size(13.0).strong().color(text_strong()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(format!("Записей о смене маршрута: {resets}")).size(11.0).color(text_muted()));
+                    });
+                });
+                ui.label(RichText::new("Auto (WARP + WireGuard) соблюдает лимит ротаций и паузу, чтобы не расходовать WARP-регистрации впустую.").size(11.2).color(text_muted()));
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Max Rotations / Hour").size(11.5).color(text_muted()));
+                    ui.add(egui::DragValue::new(&mut self.shield_max_rotations).range(1..=200).speed(1));
+                    ui.add_space(14.0);
+                    ui.label(RichText::new("Auto Cooldown (sec)").size(11.5).color(text_muted()));
+                    ui.add(egui::DragValue::new(&mut self.shield_cooldown).range(0..=300).speed(1));
+                    ui.add_space(14.0);
+                    for (i, label) in ["Metered AI hosts", "All AI hosts", "Custom hosts"].iter().enumerate() {
+                        if ui.selectable_label(self.shield_scope == i, RichText::new(*label).size(11.2)).clicked() {
+                            self.shield_scope = i;
+                        }
+                    }
+                });
+            });
+    }
+
+    /// Advanced view: hero, feature strip, tabs and the selected tab body.
     fn render_shield_advanced(&mut self, ui: &mut egui::Ui, width: f32) {
+        self.render_shield_hero(ui, width);
+        ui.add_space(10.0);
+
+        // ---- Feature strip
+        let mut auto_rot = self.settings.auto_on_limit;
+        let mut auto_res = self.settings.auto_resume;
+        let mut settings_changed = false;
+        egui::Frame::NONE
+            .fill(card())
+            .stroke(Stroke::new(1.0, border()))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_min_width((width - 26.0).max(300.0));
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 18.0;
+                    ui.checkbox(&mut self.shield_egress_enabled, RichText::new("Egress Routing").size(11.8).color(text_strong()));
+                    if ui.checkbox(&mut auto_rot, RichText::new("Auto-Rotate on Limit").size(11.8).color(text_strong())).changed() {
+                        settings_changed = true;
+                    }
+                    if ui.checkbox(&mut auto_res, RichText::new("Auto-Resume Chat").size(11.8).color(text_strong())).changed() {
+                        settings_changed = true;
+                    }
+                    ui.checkbox(&mut self.shield_rotate_identity, RichText::new("Rotate Wire Identity").size(11.8).color(text_strong()));
+                });
+            });
+        if settings_changed {
+            self.settings.auto_on_limit = auto_rot;
+            self.settings.auto_resume = auto_res;
+            self.send(Cmd::WarpV2SaveSettings(self.settings.clone()));
+        }
+        ui.add_space(10.0);
+
+        // ---- Tabs
+        let wg_count = crate::warp::load_wireguard_pool().len();
+        let log_count = self.v2_status.v2.as_ref().map(|v| v.history.len()).unwrap_or(0);
+        let tabs = [
+            "Overview & Chain".to_string(),
+            format!("VPN & SSH ({wg_count})"),
+            "Cloudflare Proxy (0)".to_string(),
+            "Proxy Pool & Tor (0)".to_string(),
+            format!("Activity Log ({log_count})"),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+            for (i, label) in tabs.iter().enumerate() {
+                let active = self.shield_tab == i;
+                let btn = egui::Button::new(
+                    RichText::new(label)
+                        .size(11.8)
+                        .color(if active { text_strong() } else { text_muted() }),
+                )
+                .fill(if active { shield_pill_bg() } else { Color32::TRANSPARENT })
+                .stroke(if active {
+                    Stroke::new(1.0, shield_sel_border())
+                } else {
+                    Stroke::NONE
+                })
+                .corner_radius(8);
+                if ui.add(btn).clicked() {
+                    self.shield_tab = i;
+                }
+            }
+        });
+        ui.add_space(10.0);
+
+        match self.shield_tab {
+            0 => self.render_shield_overview(ui, width),
+            1 => self.render_shield_vpn_tab(ui, width),
+            2 => self.render_shield_proxy_tab(ui, width),
+            3 => self.render_shield_pool_tab(ui, width),
+            _ => self.render_shield_log_tab(ui, width),
+        }
+    }
+
+    fn render_shield_overview(&mut self, ui: &mut egui::Ui, width: f32) {
+        let wg = crate::warp::load_wireguard_pool();
+        let wg_badge = if wg.is_empty() {
+            "No .conf added".to_string()
+        } else {
+            format!("{} .conf", wg.len())
+        };
+        let defs: Vec<(&str, String, &str, Option<u8>)> = vec![
+            ("X-VPN + Auto Reset", "TCP".into(), "Restarts X-VPN on Protocol → TCP after each reset.", Some(0)),
+            ("NoDramaVPN + Auto Reset", "NoDrama".into(), "Reconnects NoDramaVPN (Shadow / OpenVPN TCP, Auto).", Some(1)),
+            ("WARP Direct + Auto Reset", "WARP".into(), "Classic wireproxy WARP profile with fresh registration.", Some(2)),
+            ("Auto (WARP + WireGuard)", "Auto · Best".into(), "Uses Cloudflare WARP + WireGuard first, then automatically fails over to the next route if unavailable or limited.", Some(3)),
+            ("WARP Direct V2 + Auto Reset", "V2 · UA".into(), "Fresh WARP IP with probe verification and used-IP ledger.", Some(4)),
+            ("WireGuard VPN Pool", wg_badge, "Private WireGuard VPN profiles imported from .conf files.", None),
+            ("SSH Dynamic Tunnels", "ssh Ready".into(), "Route via your own SSH server or VPS tunnel.", None),
+            ("Cloudflare Worker Proxy", "Not configured".into(), "Route via a Cloudflare Edge Worker relay.", None),
+            ("Cloudflare WARP", "Not installed".into(), "Fast Cloudflare WARP privacy tunnel on this PC.", None),
+            ("HTTP / SOCKS5 Pool", "Empty pool".into(), "Rotate through custom HTTP / SOCKS5 proxies.", None),
+            ("Tor Circuit", "Bundled".into(), "Built-in private Tor routing (no extra install needed).", None),
+            ("Direct Egress", "Always ready".into(), "Normal direct internet connection without routing.", Some(5)),
+        ];
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 54.0), Sense::hover());
+        {
+            let p = ui.painter().clone();
+            p.text(egui::pos2(rect.left(), rect.top()), Align2::LEFT_TOP, "Routing Mode", font_semibold(13.0), text_strong());
+            p.text(
+                egui::pos2(rect.left(), rect.top() + 22.0),
+                Align2::LEFT_TOP,
+                "Select how DR1XXCode routes requests. Auto (WARP + WireGuard) works best for avoiding limits.",
+                FontId::new(11.6, FontFamily::Proportional),
+                shield_text_muted(),
+            );
+        }
+        let gap = 10.0_f32;
+        let cw = (width - 2.0 * gap) / 3.0;
+        let ch = 82.0_f32;
+        let rows = 4.0_f32;
+        let (grid_rect, _) = ui.allocate_exact_size(egui::vec2(width, rows * ch + 3.0 * gap), Sense::hover());
+        let mut card_action: Option<u8> = None;
+        for (i, (title, badge, desc, action)) in defs.iter().enumerate() {
+            let col = i % 3;
+            let row = i / 3;
+            let r = egui::Rect::from_min_size(
+                egui::pos2(grid_rect.left() + col as f32 * (cw + gap), grid_rect.top() + row as f32 * (ch + gap)),
+                egui::vec2(cw, ch),
+            );
+            let selected = action.map(|a| self.shield_card == a).unwrap_or(false);
+            let informational = action.is_none();
+            let resp = ui.interact(r, ui.id().with(("shield_adv_card", i)), Sense::click());
+            let p = ui.painter().clone();
+            p.rect_filled(
+                r,
+                10.0,
+                if selected {
+                    shield_sel_bg()
+                } else if informational {
+                    mix(bg(), shield_card_bg(), 0.42)
+                } else if resp.hovered() {
+                    mix(bg(), text_strong(), 0.035)
+                } else {
+                    bg()
+                },
+            );
+            p.rect_stroke(
+                r,
+                10.0,
+                Stroke::new(
+                    if selected { 1.5 } else { 1.0 },
+                    if selected {
+                        shield_sel_border()
+                    } else if resp.hovered() && !informational {
+                        shield_pill_border()
+                    } else {
+                        shield_inner_border()
+                    },
+                ),
+                egui::StrokeKind::Inside,
+            );
+            let title_col = if informational { shield_text_muted() } else { text_strong() };
+            let desc_col = if informational { text_faint() } else { shield_text_body() };
+            let tg = p.layout_no_wrap(title.to_string(), font_semibold(11.8), title_col);
+            p.galley(egui::pos2(r.left() + 10.0, r.top() + 9.5), tg, title_col);
+            let bg_g = p.layout_no_wrap(badge.clone(), font_semibold(8.9), if selected { text_strong() } else { shield_text_body() });
+            let badge_rect = egui::Rect::from_min_size(
+                egui::pos2(r.right() - 8.0 - (bg_g.size().x + 10.0), r.top() + 8.0),
+                egui::vec2(bg_g.size().x + 10.0, 17.0),
+            );
+            p.rect_filled(badge_rect, 5.0, if selected { shield_pill_bg() } else { shield_card_bg() });
+            p.galley(
+                egui::pos2(badge_rect.center().x - bg_g.size().x * 0.5, badge_rect.center().y - bg_g.size().y * 0.5),
+                bg_g,
+                shield_text_body(),
+            );
+            let mut job = egui::text::LayoutJob::default();
+            job.wrap.max_width = cw - 20.0;
+            job.append(
+                desc,
+                0.0,
+                egui::TextFormat {
+                    font_id: FontId::new(10.6, FontFamily::Proportional),
+                    color: desc_col,
+                    line_height: Some(14.0),
+                    ..Default::default()
+                },
+            );
+            job.wrap.max_rows = 2;
+            let dg = p.layout_job(job);
+            p.galley(egui::pos2(r.left() + 10.0, r.top() + 38.0), dg, desc_col);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if let Some(a) = action {
+                    card_action = Some(*a);
+                } else if i == 5 {
+                    self.show_toast(format!(
+                        "WireGuard VPN Pool: {}. Положите .conf в {}",
+                        if wg.is_empty() { "профилей нет".to_string() } else { format!("профилей: {}", wg.len()) },
+                        crate::warp::wireguard_dir().display()
+                    ));
+                } else {
+                    self.show_toast("Этот внешний маршрут не настроен в данной сборке.".to_string());
+                }
+            }
+        }
+        if let Some(a) = card_action {
+            if self.shield_card != a {
+                self.select_shield_card(a);
+            }
+        }
+
+        ui.add_space(12.0);
+        let col_w = (width - 16.0) * 0.5;
+        let mut move_up: Option<usize> = None;
+        let mut move_down: Option<usize> = None;
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                egui::Frame::NONE
+                    .fill(card())
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_width((col_w - 26.0).max(240.0));
+                        ui.label(RichText::new("Failover Order").size(12.5).strong().color(text_strong()));
+                        ui.label(RichText::new("Auto tries these routes from top to bottom. Use arrows to reorder.").size(10.6).color(text_muted()));
+                        ui.add_space(6.0);
+                        let n = self.shield_failover.len();
+                        for i in 0..n {
+                            let id = self.shield_failover[i].clone();
+                            egui::Frame::NONE
+                                .fill(bg())
+                                .stroke(Stroke::new(1.0, shield_inner_border()))
+                                .corner_radius(8)
+                                .inner_margin(egui::Margin::symmetric(9, 5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        let num_g = format!("{}", i + 1);
+                                        egui::Frame::NONE
+                                            .fill(shield_pill_bg())
+                                            .corner_radius(5)
+                                            .inner_margin(egui::Margin::symmetric(5, 1))
+                                            .show(ui, |ui| {
+                                                ui.label(RichText::new(num_g).size(10.0).color(text_muted()));
+                                            });
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            ui.label(RichText::new(failover_label(&id)).size(11.6).strong().color(text_strong()));
+                                            ui.label(RichText::new(failover_sub(&id)).size(9.6).color(text_faint()));
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui.add_enabled(i + 1 < n, egui::Button::new(RichText::new("↓").size(12.0)).frame(false)).clicked() {
+                                                move_down = Some(i);
+                                            }
+                                            if ui.add_enabled(i > 0, egui::Button::new(RichText::new("↑").size(12.0)).frame(false)).clicked() {
+                                                move_up = Some(i);
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                    });
+            });
+            ui.allocate_ui_with_layout(egui::vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                egui::Frame::NONE
+                    .fill(card())
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(12)
+                    .inner_margin(egui::Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.set_min_width((col_w - 26.0).max(240.0));
+                        ui.label(RichText::new("Metered AI Hosts (opencode.ai, codebuff.com, freebuff.co…)").size(11.4).strong().color(text_strong()));
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Max Rotations / Hour").size(10.8).color(text_muted()));
+                                ui.add(egui::DragValue::new(&mut self.shield_max_rotations).range(1..=200).speed(1));
+                            });
+                            ui.add_space(16.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Auto Cooldown (sec)").size(10.8).color(text_muted()));
+                                ui.add(egui::DragValue::new(&mut self.shield_cooldown).range(0..=300).speed(1));
+                            });
+                        });
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Target Scope").size(10.8).color(text_muted()));
+                        ui.horizontal_wrapped(|ui| {
+                            for (i, label) in ["Metered AI hosts", "All AI hosts", "Custom hosts"].iter().enumerate() {
+                                if ui.selectable_label(self.shield_scope == i, RichText::new(*label).size(11.0)).clicked() {
+                                    self.shield_scope = i;
+                                }
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Active route: {}. Auto failover: WARP → WireGuard VPN Pool → Direct. WireGuard profiles: {}.",
+                                shield_card_name(self.shield_card),
+                                if wg.is_empty() { "нет .conf".to_string() } else { format!("{}", wg.len()) }
+                            ))
+                            .size(10.6)
+                            .color(shield_text_muted()),
+                        );
+                    });
+            });
+        });
+        if let Some(i) = move_up {
+            if i > 0 && i < self.shield_failover.len() {
+                self.shield_failover.swap(i - 1, i);
+            }
+        }
+        if let Some(i) = move_down {
+            if i + 1 < self.shield_failover.len() {
+                self.shield_failover.swap(i, i + 1);
+            }
+        }
+    }
+
+    fn render_shield_vpn_tab(&mut self, ui: &mut egui::Ui, width: f32) {
         self.render_vpn_advanced(ui, width);
         ui.add_space(10.0);
         let col_w = (width - 16.0) * 0.5;
@@ -10408,6 +11215,251 @@ fn provider_field(
                 self.render_v2_card(ui);
             });
         });
+        ui.add_space(10.0);
+
+        let st_v2 = self.v2_status.clone();
+        let pool = crate::warp::load_wireguard_pool();
+        let mut do_auto = false;
+        let mut do_cancel = false;
+        let mut do_refresh = false;
+        egui::Frame::NONE
+            .fill(card())
+            .stroke(Stroke::new(1.0, if self.shield_card == 3 { shield_sel_border() } else { border() }))
+            .corner_radius(14)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width((width - 30.0).max(280.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Auto (WARP + WireGuard)").size(16.0).strong().color(text_strong()));
+                    ui.label(RichText::new("failover").size(10.5).color(accent()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        Self::vpn_badge(
+                            ui,
+                            if st_v2.busy { "Выполняется…" } else if st_v2.connected { "Подключён" } else { "Не подключён" },
+                            if st_v2.busy { warning() } else if st_v2.connected { success() } else { text_faint() },
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Uses Cloudflare WARP + WireGuard first, then automatically fails over to the next route if unavailable or limited.")
+                        .size(12.0)
+                        .color(text_muted()),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Цепочка: Cloudflare WARP (новый IP + probe) → WireGuard VPN Pool ({}) → прямой маршрут. Профили: {}",
+                        if pool.is_empty() { "пусто".to_string() } else { format!("{} .conf", pool.len()) },
+                        crate::warp::wireguard_dir().display()
+                    ))
+                    .size(11.0)
+                    .color(text_faint()),
+                );
+                if st_v2.busy || st_v2.error.is_some() {
+                    ui.add_space(6.0);
+                    self.render_progress_box(ui, &st_v2, true);
+                }
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if st_v2.busy {
+                        if ui.add(egui::Button::new(RichText::new("Остановить").size(12.5).strong()).fill(mix(card2(), warning(), 0.22))).clicked() {
+                            do_cancel = true;
+                        }
+                    } else if ui.add_enabled(self.engine_ok, egui::Button::new(RichText::new("Сменить маршрут").size(12.5).strong())).clicked() {
+                        do_auto = true;
+                    }
+                    if ui.button(RichText::new("Обновить").size(12.5)).clicked() {
+                        do_refresh = true;
+                    }
+                });
+                if !pool.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("WireGuard VPN Pool: {}", pool.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", ")))
+                            .size(10.8)
+                            .color(shield_text_muted()),
+                    );
+                }
+            });
+        if do_cancel {
+            self.send(Cmd::WarpV2Cancel);
+        }
+        if do_refresh {
+            self.send(Cmd::RefreshWarp);
+        }
+        if do_auto {
+            self.select_shield_card(3);
+            self.send(Cmd::ShieldResetNow);
+            self.show_toast("Auto (WARP + WireGuard): смена маршрута…".to_string());
+        }
+    }
+
+    fn render_shield_proxy_tab(&mut self, ui: &mut egui::Ui, width: f32) {
+        let mut do_warp = false;
+        egui::Frame::NONE
+            .fill(card())
+            .stroke(Stroke::new(1.0, border()))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width((width - 30.0).max(280.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Cloudflare Worker Proxy").size(14.8).strong().color(text_strong()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        Self::vpn_badge(ui, "Not configured", text_faint());
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Route via a Cloudflare Edge Worker relay. В этой сборке Worker-релей не настроен; используйте встроенный WARP Direct или Auto.").size(11.8).color(text_muted()));
+            });
+        ui.add_space(10.0);
+        egui::Frame::NONE
+            .fill(card())
+            .stroke(Stroke::new(1.0, border()))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width((width - 30.0).max(280.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Cloudflare WARP").size(14.8).strong().color(text_strong()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        Self::vpn_badge(ui, if self.old_status.connected { "WARP Direct активен" } else { "Built-in wireproxy" }, if self.old_status.connected { success() } else { accent() });
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Внешний клиент Cloudflare WARP не требуется: встроенный WARP Direct поднимает туннель через wireproxy и сам переключает egress движка.").size(11.8).color(text_muted()));
+                ui.add_space(6.0);
+                if ui.button(RichText::new("Открыть WARP Direct").size(12.0)).clicked() {
+                    do_warp = true;
+                }
+            });
+        if do_warp {
+            self.select_shield_card(2);
+            self.shield_tab = 1;
+        }
+    }
+
+    fn render_shield_pool_tab(&mut self, ui: &mut egui::Ui, width: f32) {
+        let pool = crate::warp::load_wireguard_pool();
+        let mut do_refresh = false;
+        egui::Frame::NONE
+            .fill(card())
+            .stroke(Stroke::new(1.0, border()))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width((width - 30.0).max(280.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("WireGuard VPN Pool").size(14.8).strong().color(text_strong()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        Self::vpn_badge(
+                            ui,
+                            if pool.is_empty() { "No .conf added" } else { "Profiles ready" },
+                            if pool.is_empty() { text_faint() } else { success() },
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("Стандартные wg-quick .conf файлы. Auto (WARP + WireGuard) перебирает их, если Cloudflare WARP недоступен или все WARP IP лимитированы.").size(11.8).color(text_muted()));
+                ui.add_space(5.0);
+                egui::Frame::NONE
+                    .fill(code_bg())
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_min_width((width - 50.0).max(240.0));
+                        ui.label(RichText::new(format!("Папка профилей: {}", crate::warp::wireguard_dir().display())).size(10.8).color(text_muted()));
+                        for p in &pool {
+                            ui.label(RichText::new(format!("• {} · {} · {}", p.name, p.profile.address, p.profile.endpoint)).size(10.8).color(text_strong()));
+                        }
+                        if pool.is_empty() {
+                            ui.label(RichText::new("Профили не найдены — при отказе WARP Auto перейдёт на прямой маршрут.").size(10.8).color(text_faint()));
+                        }
+                    });
+                ui.add_space(6.0);
+                if ui.button(RichText::new("Обновить").size(12.0)).clicked() {
+                    do_refresh = true;
+                }
+            });
+        if do_refresh {
+            self.send(Cmd::RefreshWarp);
+        }
+        ui.add_space(10.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let cw = (width - 12.0) * 0.5;
+            ui.allocate_ui_with_layout(egui::vec2(cw, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(cw);
+                egui::Frame::NONE.fill(card()).stroke(Stroke::new(1.0, border())).corner_radius(12).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                    ui.set_min_width((cw - 26.0).max(220.0));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("HTTP / SOCKS5 Pool").size(12.8).strong().color(text_strong()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| { Self::vpn_badge(ui, "Empty pool", text_faint()); });
+                    });
+                    ui.label(RichText::new("Rotate through custom HTTP / SOCKS5 proxies. Пользовательские прокси не добавлены.").size(11.0).color(text_muted()));
+                });
+            });
+            ui.allocate_ui_with_layout(egui::vec2(cw, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(cw);
+                egui::Frame::NONE.fill(card()).stroke(Stroke::new(1.0, border())).corner_radius(12).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                    ui.set_min_width((cw - 26.0).max(220.0));
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Tor Circuit").size(12.8).strong().color(text_strong()));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| { Self::vpn_badge(ui, "Bundled", accent()); });
+                    });
+                    ui.label(RichText::new("Built-in private Tor routing (no extra install needed). Резервный маршрут для будущих конфигураций.").size(11.0).color(text_muted()));
+                });
+            });
+        });
+    }
+
+    fn render_shield_log_tab(&mut self, ui: &mut egui::Ui, width: f32) {
+        let st_v2 = self.v2_status.clone();
+        let v2 = st_v2.v2.clone().unwrap_or_default();
+        let mut do_refresh = false;
+        egui::Frame::NONE
+            .fill(card())
+            .stroke(Stroke::new(1.0, border()))
+            .corner_radius(12)
+            .inner_margin(egui::Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width((width - 30.0).max(280.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("Activity Log ({})", v2.history.len())).size(13.2).strong().color(text_strong()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(RichText::new("Обновить").size(11.5)).clicked() {
+                            do_refresh = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                if v2.history.is_empty() {
+                    ui.label(RichText::new("Пока нет записей о смене маршрута.").size(11.5).color(text_faint()));
+                } else {
+                    egui::ScrollArea::vertical().id_salt("shield_log_scroll").max_height(210.0).show(ui, |ui| {
+                        for h in &v2.history {
+                            let ok = h.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let ip = h.get("ip").and_then(|v| v.as_str()).unwrap_or("—");
+                            let note = h.get("note").and_then(|v| v.as_str()).unwrap_or("");
+                            let at = h.get("at").and_then(|v| v.as_u64()).unwrap_or(0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("●").size(9.0).color(if ok { success() } else { warning() }));
+                                ui.label(RichText::new(format!("{} · {}", shield_age(at), ip)).monospace().size(10.8).color(text_strong()));
+                                ui.label(RichText::new(note).size(10.6).color(text_faint()));
+                            });
+                        }
+                    });
+                }
+                if let Some(err) = st_v2.error.as_ref().filter(|e| !e.is_empty()) {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(format!("Последняя ошибка: {err}")).size(11.0).color(mix(text_strong(), danger(), 0.25)));
+                }
+            });
+        if do_refresh {
+            self.send(Cmd::RefreshWarp);
+        }
     }
 
     fn render_vpn_advanced(&mut self, ui: &mut egui::Ui, width: f32) {
@@ -13423,7 +14475,7 @@ impl App {
                             .corner_radius(10).alt_text("DR1XXCode · Северное сияние"));
                         ui.add_space(4.);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("DR1XXCode · Beta").font(font_semibold(14.)).color(text_strong()));
+                            ui.label(RichText::new("DR1XXCode · LUMINA").font(font_semibold(14.)).color(text_strong()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(RichText::new(format!("Версия {}", crate::updater::APP_VERSION)).size(12.).color(text_faint()));
                             });
@@ -15470,7 +16522,9 @@ fn shield_card_for_mode(mode: &str) -> u8 {
         "xvpn" => 0,
         "nodrama" => 1,
         "warp" => 2,
-        _ => 3,
+        "auto" => 3,
+        "off" => 5,
+        _ => 4,
     }
 }
 
@@ -15479,7 +16533,40 @@ fn shield_mode_for_card(card: u8) -> &'static str {
         0 => "xvpn",
         1 => "nodrama",
         2 => "warp",
-        _ => "warp_v2",
+        3 => "auto",
+        4 => "warp_v2",
+        _ => "off",
+    }
+}
+
+fn failover_label(id: &str) -> &'static str {
+    match id {
+        "cloudflare-warp" => "Cloudflare WARP",
+        "wireguard" => "WireGuard VPN Pool",
+        "warp-direct-v2" => "WARP Direct V2",
+        "direct" => "Direct Egress",
+        _ => "Route",
+    }
+}
+
+fn failover_sub(id: &str) -> &'static str {
+    match id {
+        "cloudflare-warp" => "Fresh WARP registration + probe",
+        "wireguard" => "wg-quick .conf from wireguard folder",
+        "warp-direct-v2" => "Classic wireproxy WARP profile",
+        "direct" => "Normal internet connection",
+        _ => "",
+    }
+}
+
+fn shield_card_name(card: u8) -> &'static str {
+    match card {
+        0 => "X-VPN + Auto Reset",
+        1 => "NoDramaVPN + Auto Reset",
+        2 => "WARP Direct + Auto Reset",
+        3 => "Auto (WARP + WireGuard)",
+        4 => "WARP Direct V2 + Auto Reset",
+        _ => "Turn Shield Off",
     }
 }
 

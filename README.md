@@ -1,14 +1,14 @@
 ![DR1XXCode — Северное сияние](assets/cover.png)
 
-# DR1XXCode 1.0.0 Beta · LUMINA
+# DR1XXCode 1.0.1 · LUMINA
 
 Нативный клиент OpenCode на Rust и egui. При запуске открывается поле для новой задачи. История, поиск и настройки находятся слева. Для работы только с перепиской нажмите **F11**.
 
 ## Скачать
 
-[Релиз 1.0.0 Beta](https://github.com/noname7771488nn-gif/DR1XXCode/releases/tag/v1.0.0-beta) · [Установщик Windows](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.0-beta/DR1XXCode-Setup.exe) · [Linux x86_64](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.0-beta/DR1XXCode-Linux-x86_64.tar.gz) · [macOS из исходников](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.0-beta/DR1XXCode-macOS-Installer.tar.gz)
+[Релиз 1.0.1](https://github.com/noname7771488nn-gif/DR1XXCode/releases/tag/v1.0.1) · [Установщик Windows](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.1/DR1XXCode-Setup.exe) · [Linux x86_64](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.1/DR1XXCode-Linux-x86_64.tar.gz) · [macOS из исходников](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.1/DR1XXCode-macOS-Installer.tar.gz)
 
-Если уже установлена сборка 1.1.0, сохраните черновики, закройте приложение и запустите новый установщик вручную: номер версии стал ниже (бета 1.0.0), поэтому автоматическая проверка обновлений не предложит эту сборку.
+Обновление с 1.0.0-beta устанавливается поверх: сохраните черновики, закройте приложение и запустите новый установщик. Автоматическая проверка обновлений в 1.0.0-beta не предлагает 1.0.1, поэтому установите вручную.
 
 ## Как пользоваться
 
@@ -23,7 +23,7 @@
 
 **История.** Наведите курсор на чат и нажмите звезду, чтобы закрепить его. Значок сетки у заголовка истории переключает группировку по времени и проектам. Вкладки можно вернуть через «Настройки → Верхние вкладки».
 
-**Чат.** Нажмите значок книг слева от названия модели, чтобы вставить шаблон. Файлы можно перетащить в окно. Допускается до восьми вложений; поддержка конкретного формата зависит от модели. Текст и вложения черновиков сохраняются в памяти при переключении диалогов и сбрасываются после выхода из приложения. Из других разделов можно вернуться к диалогу по кнопке «К чату» или нажатием на название DR1XXCode.
+**Чат.** Нажмите скрепку слева внизу поля ввода, чтобы выбрать файлы с компьютера (на Windows, Linux и macOS открывается нативный диалог; можно выбрать несколько файлов). Шаблоны запросов остались в палитре `Ctrl+K` → «Шаблон запроса». Файлы по-прежнему можно перетащить в окно или вставить из буфера. Допускается до восьми вложений; поддержка конкретного формата зависит от модели. Текст и вложения черновиков сохраняются в памяти при переключении диалогов и сбрасываются после выхода из приложения. Из других разделов можно вернуться к диалогу по кнопке «К чату» или нажатием на название DR1XXCode.
 
 **Провайдеры.** Нажмите имя модели под полем ввода и «+». Введите название, Base URL и API-ключ, затем нажмите «Загрузить модели» или укажите ID вручную. Ключ записывается в локальный `opencode.json` и может попасть в его резервные копии `opencode.json.bak-dr1xx-*`. Не публикуйте эти файлы. Для внешних серверов используйте HTTPS.
 
@@ -35,7 +35,7 @@
 
 **Auto JB.** В нижнем ряду поля ввода есть переключатель `Auto JB` и кнопка-карандаш. Переключатель включает подмену инструкций проекта (`AGENTS.md`) для каждого запроса к модели; карандаш открывает окно «Auto JB instructions» с редактором текста, набором до 25 именованных пресетов, сохранением, удалением и сбросом к пустому набору по умолчанию. При сохранении непустых инструкций Auto JB включается автоматически. Пресеты хранятся в `auto-jb-presets.json` рядом с данными приложения. Функция работает с движком, который поддерживает `/_olliecode/abliterated` (в Windows он уже входит в установщик).
 
-**Shield и сеть.** Рядом с Auto JB внизу поля ввода находится пилюля Network Shield: статус (`Setup Needed`, `Shield On`, `Shield Paused`, `Auto-Reset` и т. д.), замаскированный IP с кодом colo, глаз для показа адреса и кнопка быстрого переключения IP / сброса лимита. Нажатие на основную часть открывает окно Usage Shield.
+**Shield и сеть.** Рядом с Auto JB внизу поля ввода находится пилюля Network Shield: статус (`Setup Needed`, `Shield On`, `Shield Paused`, `Auto-Reset` и т. д.), замаскированный IP с кодом colo, глаз для показа адреса и кнопка быстрого переключения IP / сброса лимита. Нажатие на основную часть открывает окно **Usage Shield & Auto-Reset** в стиле старого olliEcode: во вкладке `Simple` — блок приватности, баннер, карточки режимов (`X-VPN`, `NoDramaVPN`, `WARP Direct`, **Auto (WARP + WireGuard)**, `WARP Direct V2`, выключение Shield), выбор протокола WARP, карточки авто-перезапуска и лимиты; во вкладке `Advanced` — `Overview & Chain` с порядком failover, `VPN & SSH`, `Cloudflare Proxy`, `Proxy Pool & Tor` и журнал активности. Режим **Auto (WARP + WireGuard)** сначала поднимает свежий Cloudflare WARP с проверкой IP, при недоступности или лимите переходит на профили WireGuard из папки `wireguard` рядом с данными приложения (`*.conf` в формате wg-quick, также можно указать `DR1XXCODE_WIREGUARD_CONF`), а затем на прямой маршрут — и автоматически продолжает чат при лимите.
 
 **Оформление.** В палитре 19 тем. Наведите курсор для временного просмотра, нажмите для сохранения. Для холодного графита выберите Midnight, для светлого фона — Porcelain. В разделе «Звёздочка» можно изменить цвет и размер компаньона. По умолчанию включена обычная стеклянная звёздочка; пиксельный облик включается отдельно («Пиксельный облик»). Синтезированные звуки воспроизводятся на Windows. [Подробнее о LUMINA](docs/lumina.md).
 
@@ -66,7 +66,7 @@ cargo build --release
 ### Зависимости на машине
 
 - **Движок**: OpenCode CLI. В Windows DR1XXCode ищет `opencode-cli.exe` / `opencode.exe` рядом с собой (`resources\opencode-cli.exe`, `desktop-pkg\resources\opencode-cli.exe`), в `%LOCALAPPDATA%\Programs\DR1XXCode` / установленном olliEcode Free / OpenCode Infinite Rune, в `PATH`. В Linux/macOS — `opencode-cli` или `opencode` в `PATH`, в `~/.local/bin`, `~/.local/opt/DR1XXCode`, `~/.opencode/bin`, `~/.bun/bin`, `~/.npm-global/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`, а также `Contents/Resources` внутри `DR1XXCode.app`. Всегда можно задать путь явно: `DR1XXCODE_ENGINE_EXE` / `OLLIECODE_RS_ENGINE_EXE` / `OPENCODE_CLI`. Также можно подключиться к уже запущенному движку через `DR1XXCODE_ENGINE_URL` + `DR1XXCODE_ENGINE_PASSWORD`.
-- **wireproxy** (для WARP): в Windows — `wireproxy.exe` в `deps\wireproxy\wireproxy.exe` рядом с приложением или в установленном olliEcode / Rune; в Linux/macOS — `wireproxy` в `PATH`, `~/.local/bin`, `~/.local/opt/DR1XXCode`, рядом с приложением или путь в `DR1XXCODE_WIREPROXY_BIN` / `OLLIECODE_WIREPROXY_BIN`.
+- **wireproxy** (для WARP): в Windows — `wireproxy.exe` в `deps\wireproxy\wireproxy.exe` рядом с приложением или в установленном olliEcode / Rune; в Linux/macOS — `wireproxy` в `PATH`, `~/.local/bin`, `~/.local/opt/DR1XXCode`, рядом с приложением или путь в `DR1XXCODE_WIREPROXY_BIN` / `OLLIECODE_WIREPROXY_BIN`. Для Auto-failover положите стандартные `.conf` WireGuard в `%APPDATA%\DR1XXCode\wireguard` (Linux/macOS — `~/.config/DR1XXCode/wireguard`).
 - В Linux/macOS карточки X-VPN и NoDramaVPN (мосты PowerShell) недоступны — это Windows-приложения; WARP Direct / WARP Direct V2 работают через `wireproxy` (если он установлен).
 
 ### Установщик

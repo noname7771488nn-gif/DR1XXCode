@@ -653,6 +653,150 @@ pub fn v2_rotate<F: Fn(&str)>(
 
 fn probe_free_ip_cleanup_marker() {}
 
+/// Auto (WARP + WireGuard): try a fresh Cloudflare WARP registration with a
+/// clean-IP probe first. If WARP is unavailable or every exit is limited,
+/// fail over to the WireGuard VPN Pool (standard `.conf` files) and finally
+/// to the direct egress route so the chat can keep working.
+#[allow(clippy::too_many_arguments)]
+pub fn auto_rotate<F: Fn(&str)>(
+    rt: &Arc<CardRuntime>,
+    api: &Api,
+    settings: &V2Settings,
+    probe_model: serde_json::Value,
+    directory: String,
+    resume_sid: Option<String>,
+    resume: bool,
+    progress: F,
+) -> Result<CurrentInfo, String> {
+    rt.cancel.store(false, Ordering::SeqCst);
+    clear_error(rt);
+    progress("Auto: шаг 1/3 — Cloudflare WARP (новый IP + probe)...");
+    rt.busy.store(true, Ordering::SeqCst);
+    let warp_res = v2_rotate(
+        rt,
+        api,
+        settings,
+        probe_model,
+        directory,
+        None,
+        false,
+        &progress,
+    );
+    if let Ok(info) = warp_res {
+        if resume {
+            if let Some(sid) = resume_sid.as_deref() {
+                progress("Auto: WARP подключён — продолжаю чат...");
+                if let Err(e) = api.continue_chat(sid, "auto-warp") {
+                    progress(&format!("Auto: чат не продолжился: {e}"));
+                }
+            }
+        }
+        rt.set_progress(&format!(
+            "Auto: WARP подключён · {} · {}",
+            info.ip, info.warp
+        ));
+        return Ok(info);
+    }
+    let warp_err = warp_res.err().unwrap_or_default();
+    if warp_err == "Отменено" || rt.cancel.load(Ordering::SeqCst) {
+        return Err("Отменено".to_string());
+    }
+    progress(&format!(
+        "Auto: WARP недоступен или лимитирован ({warp_err}). Шаг 2/3 — WireGuard VPN Pool..."
+    ));
+    rt.busy.store(true, Ordering::SeqCst);
+    let pool = crate::warp::load_wireguard_pool();
+    let mut wg_errors: Vec<String> = Vec::new();
+    if pool.is_empty() {
+        progress("Auto: WireGuard-профили не найдены (положите .conf в папку wireguard) — шаг 3/3, прямой маршрут...");
+    }
+    for wg in &pool {
+        if rt.cancel.load(Ordering::SeqCst) {
+            let _ = restore_route(api);
+            rt.busy.store(false, Ordering::SeqCst);
+            return Err("Отменено".to_string());
+        }
+        progress(&format!("Auto: WireGuard VPN Pool — профиль {}...", wg.name));
+        let mut tunnel = match crate::warp::start_wireguard_tunnel(&rt.prefix, wg, rt.port_base, &rt.cancel) {
+            Ok(t) => t,
+            Err(e) => {
+                wg_errors.push(format!("{}: {e}", wg.name));
+                continue;
+            }
+        };
+        if let Err(e) = apply_route(api, tunnel.port) {
+            kill_running(&mut tunnel);
+            let _ = restore_route(api);
+            wg_errors.push(format!("{}: маршрут: {e}", wg.name));
+            continue;
+        }
+        let info = info_from_tunnel(&tunnel);
+        let mut state = WarpStateFile::load(&rt.prefix);
+        state.profile = Some(tunnel.profile.clone());
+        state.registered_at.get_or_insert_with(now_rfc3339);
+        state.last_ok = Some(json!({
+            "ip": info.ip,
+            "loc": info.loc,
+            "colo": info.colo,
+            "warp": info.warp,
+            "endpoint": info.endpoint,
+            "port": info.port,
+            "at": info.at,
+            "profile": wg.name,
+        }));
+        let _ = state.save(&rt.prefix);
+        record_history(
+            &info.ip,
+            true,
+            1,
+            &format!("Auto failover: WireGuard VPN Pool ({})", wg.name),
+        );
+        {
+            let mut slot = rt.slot.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(tunnel);
+        }
+        *rt.current.lock().unwrap_or_else(|e| e.into_inner()) = Some(info.clone());
+        clear_error(rt);
+        progress(&format!(
+            "Auto: WARP недоступен — подключён WireGuard ({}) · {}",
+            wg.name, info.ip
+        ));
+        rt.busy.store(false, Ordering::SeqCst);
+        if resume {
+            if let Some(sid) = resume_sid.as_deref() {
+                if let Err(e) = api.continue_chat(sid, "auto-wireguard") {
+                    progress(&format!("Auto: чат не продолжился: {e}"));
+                }
+            }
+        }
+        return Ok(info);
+    }
+    // Final fallback: restore the direct engine route and still resume the
+    // interrupted chat so the user is not stuck at the limit error.
+    let _ = restore_route(api);
+    rt.busy.store(false, Ordering::SeqCst);
+    let wg_detail = if pool.is_empty() {
+        "WireGuard VPN Pool пуст".to_string()
+    } else {
+        format!("WireGuard VPN Pool: {}", wg_errors.join("; "))
+    };
+    let msg = format!(
+        "WARP недоступен ({warp_err}); {wg_detail}. Включён прямой маршрут — добавьте .conf в {} для следующего failover.",
+        crate::warp::wireguard_dir().display()
+    );
+    if resume {
+        if let Some(sid) = resume_sid.as_deref() {
+            progress("Auto: прямой маршрут — продолжаю чат...");
+            if let Err(e) = api.continue_chat(sid, "auto-direct") {
+                progress(&format!("Auto: чат не продолжился: {e}"));
+            }
+        }
+    }
+    progress(&format!("Auto: {msg}"));
+    let _ = error_restore(rt, format!("Auto: {msg}"), &progress);
+    Err(msg)
+}
+
 /// Stop the card: cancel a running rotation and stop its tunnel. When no
 /// background operation owns the card, restore the engine egress route.
 pub fn disconnect(rt: &Arc<CardRuntime>, api: &Api) -> Result<(), String> {

@@ -15,12 +15,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "DR1XXCode"
             VALUE "FileDescription", "DR1XXCode"
-            VALUE "FileVersion", "1.0.0.0"
+            VALUE "FileVersion", "1.0.1.0"
             VALUE "InternalName", "DR1XXCode"
             VALUE "LegalCopyright", "MIT License"
             VALUE "OriginalFilename", "DR1XXCode.exe"
-            VALUE "ProductName", "DR1XXCode Beta"
-            VALUE "ProductVersion", "1.0.0.0"
+            VALUE "ProductName", "DR1XXCode"
+            VALUE "ProductVersion", "1.0.1.0"
         END
     END
     BLOCK "VarFileInfo"

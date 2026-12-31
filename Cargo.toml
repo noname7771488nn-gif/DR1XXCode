@@ -1,6 +1,6 @@
 [package]
 name = "dr1xxcode"
-version = "1.0.0-beta"
+version = "1.0.1"
 edition = "2021"
 description = "DR1XXCode — lightweight native desktop coding assistant (Rust/egui)"
 license = "MIT"

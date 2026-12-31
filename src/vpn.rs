@@ -33,6 +33,8 @@ pub const MODE_XVPN: &str = "xvpn";
 pub const MODE_NODRAMA: &str = "nodrama";
 pub const MODE_WARP: &str = "warp";
 pub const MODE_WARP_V2: &str = "warp_v2";
+pub const MODE_AUTO: &str = "auto";
+pub const MODE_OFF: &str = "off";
 
 const XVPN_SCRIPT: &str = include_str!("bridges/ollie-xvpn-bridge.ps1");
 const DRAMA_SCRIPT: &str = include_str!("bridges/ollie-drama-bridge.ps1");
@@ -84,7 +86,7 @@ impl ShieldPrefs {
     pub fn normalized(mut self) -> Self {
         if !matches!(
             self.mode.as_str(),
-            MODE_XVPN | MODE_NODRAMA | MODE_WARP | MODE_WARP_V2
+            MODE_XVPN | MODE_NODRAMA | MODE_WARP | MODE_WARP_V2 | MODE_AUTO | MODE_OFF
         ) {
             self.mode = default_mode();
         }

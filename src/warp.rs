@@ -264,6 +264,10 @@ pub fn parse_trace(text: &str) -> TraceInfo {
 }
 
 pub fn trace_via_socks(port: u16, timeout: Duration) -> Option<TraceInfo> {
+    trace_via_socks_ex(port, timeout, true)
+}
+
+fn trace_via_socks_ex(port: u16, timeout: Duration, require_warp: bool) -> Option<TraceInfo> {
     let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}")).ok()?;
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
@@ -279,7 +283,10 @@ pub fn trace_via_socks(port: u16, timeout: Duration) -> Option<TraceInfo> {
         .text()
         .ok()?;
     let info = parse_trace(&text);
-    if info.ip.is_empty() || info.warp.is_empty() || info.warp == "off" {
+    if info.ip.is_empty() {
+        return None;
+    }
+    if require_warp && (info.warp.is_empty() || info.warp == "off") {
         return None;
     }
     Some(info)
@@ -460,8 +467,20 @@ pub fn start_tunnel(
     port_base: u16,
     cancel: &AtomicBool,
 ) -> Result<RunningTunnel, String> {
+    let endpoints = endpoint_candidates(profile);
+    start_tunnel_inner(prefix, profile, &endpoints, port_base, cancel, true)
+}
+
+fn start_tunnel_inner(
+    prefix: &str,
+    profile: &WarpProfile,
+    endpoints: &[String],
+    port_base: u16,
+    cancel: &AtomicBool,
+    require_warp: bool,
+) -> Result<RunningTunnel, String> {
     if !profile.is_complete() {
-        return Err("Профиль WARP неполный".to_string());
+        return Err("Профиль WireGuard неполный".to_string());
     }
     let wp = find_wireproxy().ok_or_else(|| {
         if cfg!(windows) {
@@ -473,14 +492,13 @@ pub fn start_tunnel(
     let dir = state_dir();
     let conf_path = dir.join(format!("{prefix}.conf"));
     let log_path = dir.join(format!("{prefix}.log"));
-    let endpoints = endpoint_candidates(profile);
     let mut last_err = String::new();
-    for endpoint in endpoints.into_iter().take(6) {
+    for endpoint in endpoints.iter().take(6) {
         if cancel.load(Ordering::SeqCst) {
             return Err("Отменено".to_string());
         }
         let port = choose_port(port_base);
-        let conf = build_wireproxy_config(profile, &endpoint, port);
+        let conf = build_wireproxy_config(profile, endpoint, port);
         fs::write(&conf_path, conf).map_err(|e| format!("не удалось записать конфиг wireproxy: {e}"))?;
         let log = fs::File::create(&log_path).map_err(|e| format!("не удалось открыть лог: {e}"))?;
         let log_err = log.try_clone().ok();
@@ -513,14 +531,17 @@ pub fn start_tunnel(
                 last_err = format!("wireproxy завершился на {endpoint} ({status}): {tail}");
                 break;
             }
-            if let Some(info) = trace_via_socks(port, Duration::from_millis(3200)) {
+            if let Some(mut info) = trace_via_socks_ex(port, Duration::from_millis(3200), require_warp) {
+                if !require_warp {
+                    info.warp = "wireguard".to_string();
+                }
                 let mut profile_ok = profile.clone();
                 profile_ok.endpoint = endpoint.clone();
                 return Ok(RunningTunnel {
                     child,
                     port,
                     info,
-                    endpoint,
+                    endpoint: endpoint.clone(),
                     profile: profile_ok,
                 });
             }
@@ -529,7 +550,8 @@ pub fn start_tunnel(
                 let _ = child.wait();
                 let tail = log_tail(&log_path);
                 last_err = format!(
-                    "Cloudflare не подтвердил WARP через {endpoint} (127.0.0.1:{port}){}{}",
+                    "{} не подтвердил маршрут через {endpoint} (127.0.0.1:{port}){}{}",
+                    if require_warp { "Cloudflare" } else { "WireGuard" },
                     if tail.is_empty() { "" } else { ": " },
                     tail
                 );
@@ -539,10 +561,155 @@ pub fn start_tunnel(
         }
     }
     Err(if last_err.is_empty() {
-        "Не удалось поднять WARP-туннель".to_string()
+        "Не удалось поднять туннель".to_string()
     } else {
-        format!("Не удалось поднять WARP-туннель: {last_err}")
+        format!("Не удалось поднять туннель: {last_err}")
     })
+}
+
+// ---------------------------------------------------------------------------
+// WireGuard VPN Pool (Auto failover profiles)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct WgProfile {
+    pub name: String,
+    pub profile: WarpProfile,
+}
+
+/// Directory where users drop standard wg-quick `.conf` files for Auto failover.
+pub fn wireguard_dir() -> PathBuf {
+    let dir = state_dir().join("wireguard");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+fn parse_wg_conf(name: &str, text: &str) -> Option<WgProfile> {
+    let mut section = String::new();
+    let mut private_key = String::new();
+    let mut address = String::new();
+    let mut address6 = String::new();
+    let mut peer_key = String::new();
+    let mut endpoint = String::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_lowercase();
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let key = k.trim().to_lowercase();
+        let val = v.trim().trim_matches('"').to_string();
+        if section == "interface" {
+            match key.as_str() {
+                "privatekey" => private_key = val,
+                "address" => {
+                    for part in val.split(',') {
+                        let p = part.trim().split('/').next().unwrap_or("").trim();
+                        if p.is_empty() {
+                            continue;
+                        }
+                        if p.contains(':') {
+                            if address6.is_empty() {
+                                address6 = p.to_string();
+                            }
+                        } else if address.is_empty() {
+                            address = p.to_string();
+                        }
+                    }
+                }
+                _ => {}
+            }
+        } else if section == "peer" {
+            match key.as_str() {
+                "publickey" if peer_key.is_empty() => peer_key = val,
+                "endpoint" if endpoint.is_empty() => endpoint = val,
+                _ => {}
+            }
+        }
+    }
+    let profile = WarpProfile {
+        private_key,
+        address,
+        address6,
+        peer_key,
+        endpoint,
+    };
+    if profile.is_complete() {
+        Some(WgProfile {
+            name: name.to_string(),
+            profile,
+        })
+    } else {
+        None
+    }
+}
+
+/// Load enabled WireGuard profiles from `DR1XXCODE_WIREGUARD_CONF`
+/// (file or folder) and `<state_dir>/wireguard/*.conf`.
+pub fn load_wireguard_pool() -> Vec<WgProfile> {
+    let mut files: Vec<PathBuf> = Vec::new();
+    for key in ["DR1XXCODE_WIREGUARD_CONF", "OLLIECODE_WIREGUARD_CONF"] {
+        if let Ok(p) = std::env::var(key) {
+            let pb = PathBuf::from(p);
+            if pb.is_file() {
+                files.push(pb);
+            } else if pb.is_dir() {
+                if let Ok(rd) = fs::read_dir(&pb) {
+                    for e in rd.flatten() {
+                        let path = e.path();
+                        if path.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("conf")).unwrap_or(false) {
+                            files.push(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let dir = wireguard_dir();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if path.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("conf")).unwrap_or(false) {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    let mut out: Vec<WgProfile> = Vec::new();
+    for path in files {
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("wireguard")
+            .to_string();
+        if out.iter().any(|p| p.name == name) {
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Some(p) = parse_wg_conf(&name, &text) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Start a third-party WireGuard profile through wireproxy. Unlike
+/// `start_tunnel`, Cloudflare trace is not required to report `warp=on`: the
+/// profile only has to produce a working exit IP different from the direct one.
+pub fn start_wireguard_tunnel(
+    prefix: &str,
+    wg: &WgProfile,
+    port_base: u16,
+    cancel: &AtomicBool,
+) -> Result<RunningTunnel, String> {
+    let endpoints = vec![wg.profile.endpoint.clone()];
+    start_tunnel_inner(prefix, &wg.profile, &endpoints, port_base, cancel, false)
 }
 
 // ---------------------------------------------------------------------------

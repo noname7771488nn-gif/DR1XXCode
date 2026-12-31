@@ -8,7 +8,7 @@ use crate::updater;
 use crate::vpn;
 use crate::warp::{error_message, is_limit_error, probe_model as choose_probe_model};
 use crate::warp_ops::{
-    cancel as warp_cancel, disconnect as warp_disconnect, forget_used, load_settings,
+    auto_rotate, cancel as warp_cancel, disconnect as warp_disconnect, forget_used, load_settings,
     old_connect, save_settings, status_of, v2_rotate, CardRuntime, CardStatus, V2Settings,
     OLD_PORT_BASE, OLD_PREFIX, V2_PORT_BASE, V2_PREFIX,
 };
@@ -869,6 +869,7 @@ impl Worker {
             vpn::MODE_WARP => self.old_rt.busy(),
             vpn::MODE_XVPN => self.shield.xvpn_busy,
             vpn::MODE_NODRAMA => self.shield.drama_busy.is_some(),
+            vpn::MODE_OFF => return,
             _ => self.v2_rt.busy(),
         };
         if busy {
@@ -882,6 +883,8 @@ impl Worker {
             vpn::MODE_WARP => status_of(&self.old_rt, "WARP Direct", false).connected,
             vpn::MODE_XVPN => self.shield.xvpn.installed && self.shield.xvpn.checked,
             vpn::MODE_NODRAMA => self.shield.drama.installed && self.shield.drama.checked,
+            vpn::MODE_AUTO => self.engine_ready(),
+            vpn::MODE_OFF => false,
             _ => status_of(&self.v2_rt, "WARP Direct V2", false).connected,
         };
         if !active {
@@ -952,6 +955,12 @@ impl Worker {
                     "Лимит бесплатной модели ({msg}). WARP Direct меняет IP и продолжит чат…"
                 )));
                 self.start_old_connect(true, Some(sid));
+            }
+            vpn::MODE_AUTO => {
+                self.emit(Evt::Toast(format!(
+                    "Лимит бесплатной модели ({msg}). Auto (WARP + WireGuard) меняет маршрут и продолжит чат…"
+                )));
+                self.start_auto_rotation(true);
             }
             _ => {
                 self.emit(Evt::Toast(format!(
@@ -1162,6 +1171,14 @@ impl Worker {
                     .map(|c| c.ip.clone())
                     .unwrap_or_default(),
             ),
+            vpn::MODE_AUTO => (
+                v2.connected,
+                v2.current
+                    .as_ref()
+                    .map(|c| format!("{} · {}", c.ip, c.warp))
+                    .unwrap_or_else(|| "direct failover".to_string()),
+            ),
+            vpn::MODE_OFF => (false, "off".to_string()),
             _ => (
                 v2.connected,
                 v2.current
@@ -1229,6 +1246,56 @@ impl Worker {
                 Err(e) => {
                     let _ = tx.send(Evt::RotationDone {
                         title: "WARP Direct V2".to_string(),
+                        ok: false,
+                        message: e,
+                    });
+                }
+            }
+            let _ = tx.send(Evt::WarpPoke);
+        });
+    }
+
+    fn start_auto_rotation(&mut self, resume: bool) {
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::Toast("Движок недоступен — нельзя запустить Auto.".to_string()));
+            return;
+        };
+        if self.v2_rt.busy() {
+            self.emit(Evt::Toast("Auto (WARP + WireGuard) уже выполняется.".to_string()));
+            return;
+        }
+        let settings: V2Settings = load_settings();
+        let pm = choose_probe_model(self.cur_model.as_ref());
+        let dir = self.cur_directory.clone().unwrap_or_else(default_dir);
+        let resume_sid = if resume { self.current_sid.clone() } else { None };
+        let rt = self.v2_rt.clone();
+        let tx = self.tx.clone();
+        rt.cancel.store(false, Ordering::SeqCst);
+        rt.busy.store(true, Ordering::SeqCst);
+        rt.set_progress("Auto (WARP + WireGuard): подготовка...");
+        self.refresh_warp();
+        thread::spawn(move || {
+            let progress = |msg: &str| {
+                rt.set_progress(msg);
+                let _ = tx.send(Evt::WarpProgress {
+                    prefix: V2_PREFIX.to_string(),
+                    message: msg.to_string(),
+                });
+            };
+            let res = auto_rotate(
+                &rt, &api, &settings, pm, dir, resume_sid, resume, progress,
+            );
+            match res {
+                Ok(info) => {
+                    let _ = tx.send(Evt::RotationDone {
+                        title: "Auto (WARP + WireGuard)".to_string(),
+                        ok: true,
+                        message: format!("Активный маршрут: {}", info.ip),
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(Evt::RotationDone {
+                        title: "Auto (WARP + WireGuard)".to_string(),
                         ok: false,
                         message: e,
                     });
@@ -2078,12 +2145,19 @@ impl Worker {
                     vpn::MODE_XVPN => self.start_xvpn_action(true, self.current_sid.clone()),
                     vpn::MODE_NODRAMA => self.start_drama_action("connect", true),
                     vpn::MODE_WARP => self.start_old_connect(true, self.current_sid.clone()),
+                    vpn::MODE_AUTO => self.start_auto_rotation(true),
+                    vpn::MODE_OFF => self.emit(Evt::Toast(
+                        "Shield выключен — включите режим в окне Usage Shield.".to_string(),
+                    )),
                     _ => self.start_v2_rotation(true),
                 }
             }
             Cmd::ShieldConnectNow => {
                 if !self.engine_ready()
-                    && matches!(self.shield.mode.as_str(), vpn::MODE_WARP | vpn::MODE_WARP_V2)
+                    && matches!(
+                        self.shield.mode.as_str(),
+                        vpn::MODE_WARP | vpn::MODE_WARP_V2 | vpn::MODE_AUTO
+                    )
                 {
                     self.emit(Evt::Toast(
                         "Движок ещё не готов — подождите пару секунд".to_string(),
@@ -2103,6 +2177,26 @@ impl Worker {
                             self.refresh_warp();
                         } else {
                             self.start_old_connect(false, None);
+                        }
+                    }
+                    vpn::MODE_OFF => {
+                        self.emit(Evt::Toast(
+                            "Shield выключен — выберите режим в окне Usage Shield.".to_string(),
+                        ));
+                    }
+                    vpn::MODE_AUTO => {
+                        if self.v2_rt.busy() {
+                            return true;
+                        }
+                        let connected =
+                            status_of(&self.v2_rt, "Auto (WARP + WireGuard)", false).connected;
+                        if connected {
+                            self.emit(Evt::Toast(
+                                "Auto уже подключён — проверяю соединение…".to_string(),
+                            ));
+                            self.refresh_warp();
+                        } else {
+                            self.start_auto_rotation(false);
                         }
                     }
                     _ => {
@@ -2137,7 +2231,8 @@ impl Worker {
                         }
                         self.refresh_warp();
                     }
-                    vpn::MODE_WARP_V2 => {
+                    vpn::MODE_OFF => {}
+                    vpn::MODE_WARP_V2 | vpn::MODE_AUTO => {
                         if let Some(api) = self.api.clone() {
                             match warp_disconnect(&self.v2_rt, &api) {
                                 Ok(_) => self.emit(Evt::Toast(
