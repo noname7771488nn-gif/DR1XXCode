@@ -146,10 +146,15 @@ fn find_in_roots(rel: &str) -> Option<PathBuf> {
                 break;
             }
         }
-        // macOS app bundle: DR1XXCode.app/Contents/MacOS/DR1XXCode
+        // macOS app bundle: DR1XXCode.app/Contents/MacOS/DR1XXCode —
+        // the bundled engine/wireproxy live in Contents/Resources, not
+        // inside Contents/MacOS itself.
         if let Some(mac) = exe.parent() {
             if mac.file_name().and_then(|s| s.to_str()) == Some("MacOS") {
-                roots.push(mac.join("Resources"));
+                roots.push(mac.to_path_buf());
+                if let Some(contents) = mac.parent() {
+                    roots.push(contents.join("Resources"));
+                }
             }
         }
     }

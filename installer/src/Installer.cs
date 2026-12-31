@@ -22,6 +22,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -34,16 +35,16 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("DR1XXCode")]
 [assembly: AssemblyCompany("DR1XXCode")]
 [assembly: AssemblyDescription("DR1XXCode installer")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
-[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyInformationalVersion("1.0.0-beta")]
 
 namespace DR1XXCodeSetup
 {
     internal static class Core
     {
         public const string Product = "DR1XXCode";
-        public const string Version = "1.1.0";
+        public const string Version = "1.0.0-beta";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DR1XXCode";
         public const string AppKey = @"Software\DR1XXCode";
         public const string PayloadResource = "payload.zip";
@@ -302,6 +303,140 @@ namespace DR1XXCodeSetup
                 if (progress != null) progress(done, files.Length, rel);
             }
             return totalBytes;
+        }
+
+        // ------------------------------------------------------------------
+        // Rust toolchain (installed on demand through rustup)
+        // ------------------------------------------------------------------
+
+        public static string FindCargo()
+        {
+            List<string> candidates = new List<string>();
+            string cargoHome = Environment.GetEnvironmentVariable("CARGO_HOME");
+            if (!string.IsNullOrEmpty(cargoHome))
+                candidates.Add(Path.Combine(cargoHome, "bin", "cargo.exe"));
+            string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(profile))
+                candidates.Add(Path.Combine(profile, ".cargo", "bin", "cargo.exe"));
+            string path = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string raw in path.Split(';'))
+            {
+                string dir = raw.Trim().Trim('"');
+                if (dir.Length == 0) continue;
+                try { candidates.Add(Path.Combine(dir, "cargo.exe")); }
+                catch { }
+            }
+            foreach (string cand in candidates)
+            {
+                try { if (File.Exists(cand)) return cand; }
+                catch { }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Makes sure a Rust toolchain is available. When cargo.exe is missing
+        /// the installer downloads rustup-init.exe and installs the minimal
+        /// stable toolchain for the current user (no administrator rights).
+        /// Returns false when Rust could not be installed (offline, etc.);
+        /// the application itself still works without Rust.
+        /// </summary>
+        public static bool EnsureRust(Action<string> status)
+        {
+            string cargo = FindCargo();
+            if (cargo != null)
+            {
+                Log("rust: found " + cargo);
+                if (status != null) status("Rust уже установлен.");
+                return true;
+            }
+            string dir = Path.Combine(Path.GetTempPath(), "DR1XXCode-rustup-" + Guid.NewGuid().ToString("N").Substring(0, 10));
+            string installer = Path.Combine(dir, "rustup-init.exe");
+            try
+            {
+                Directory.CreateDirectory(dir);
+                if (status != null) status("Rust не найден — загрузка rustup-init.exe…");
+                ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2 on .NET 4.x
+                using (WebClient wc = new WebClient())
+                {
+                    wc.Headers.Add("User-Agent", "DR1XXCode-Setup/" + Version);
+                    wc.DownloadFile("https://win.rustup.rs/x86_64", installer);
+                }
+                Log("rust: downloaded rustup-init.exe (" + new FileInfo(installer).Length + " bytes)");
+                if (status != null) status("Установка Rust (rustup, минимальный профиль)…");
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = installer;
+                psi.Arguments = "-y --profile minimal --default-toolchain stable";
+                psi.WorkingDirectory = dir;
+                psi.UseShellExecute = false;
+                psi.CreateNoWindow = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                StringBuilder output = new StringBuilder();
+                using (Process p = new Process())
+                {
+                    p.StartInfo = psi;
+                    p.OutputDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) lock (output) { output.AppendLine(e.Data); }
+                    };
+                    p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs e)
+                    {
+                        if (e.Data != null) lock (output) { output.AppendLine(e.Data); }
+                    };
+                    p.Start();
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    if (!p.WaitForExit(900000))
+                    {
+                        try { p.Kill(); } catch { }
+                        Log("rust: rustup-init timed out");
+                    }
+                    else
+                    {
+                        p.WaitForExit();
+                        int code = p.ExitCode;
+                        string text;
+                        lock (output) { text = output.ToString(); }
+                        try { File.WriteAllText(Path.Combine(dir, "rustup.log"), text, Encoding.UTF8); }
+                        catch { }
+                        Log("rust: rustup-init exit " + code + ": " + Truncate(text, 1200));
+                        if (code != 0)
+                        {
+                            if (status != null) status("Rust не установлен — подробности в журнале.");
+                            return false;
+                        }
+                    }
+                }
+                cargo = FindCargo();
+                if (cargo != null)
+                {
+                    Log("rust: installed " + cargo);
+                    if (status != null) status("Rust установлен.");
+                    return true;
+                }
+                Log("rust: rustup-init completed but cargo.exe was not found");
+                if (status != null) status("Rust не установлен — cargo.exe не найден.");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Log("rust: install failed: " + ex.Message);
+                if (status != null) status("Rust не установлен — подробности в журнале.");
+                return false;
+            }
+            finally
+            {
+                try { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+                catch { }
+            }
+        }
+
+        private static string Truncate(string text, int max)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            string oneLine = text.Replace("\r", " ").Replace("\n", " ").Trim();
+            return oneLine.Length <= max ? oneLine : oneLine.Substring(0, max);
         }
 
         // ------------------------------------------------------------------
@@ -788,6 +923,7 @@ namespace DR1XXCodeSetup
     {
         private readonly string _dir;
         private readonly bool _noLaunch;
+        private readonly bool _skipRust;
         private Panel _body;
         private Label _lblPath;
         private Label _lblStatus;
@@ -798,10 +934,11 @@ namespace DR1XXCodeSetup
         private int _state; // 0 = ready, 1 = working, 2 = done, 3 = failed
         private int _percent;
 
-        public SetupForm(string dir, bool noLaunch)
+        public SetupForm(string dir, bool noLaunch, bool skipRust)
         {
             _dir = dir;
             _noLaunch = noLaunch;
+            _skipRust = skipRust;
             float s = Ui.Dpi(this);
             AutoScaleMode = AutoScaleMode.None;
             Text = "Установка " + Core.Product;
@@ -819,7 +956,7 @@ namespace DR1XXCodeSetup
             int innerW = W - pad * 2;
 
             int headerH;
-            Panel header = Ui.BuildHeader("Установка для Windows  ·  версия " + Core.Version, s, out headerH);
+            Panel header = Ui.BuildHeader("Установка для Windows  ·  бета " + Core.Version, s, out headerH);
             Controls.Add(header);
 
             Button pri;
@@ -846,7 +983,7 @@ namespace DR1XXCodeSetup
             y += Ui.Px(32, s);
 
             Font fBody = new Font("Segoe UI", 9.75f);
-            string noteText = "Установка выполняется для текущего пользователя и не требует прав администратора. Будут добавлены ярлыки в меню «Пуск» и на рабочем столе.";
+            string noteText = "Установка выполняется для текущего пользователя и не требует прав администратора. Будут добавлены ярлыки в меню «Пуск» и на рабочем столе; если Rust ещё не установлен, установщик поставит его через rustup.";
             int noteH = Ui.TextHeight(noteText, fBody, innerW);
             Label note = Ui.MakeLabel(noteText, fBody, Ui.Body, new Rectangle(pad, y, innerW, noteH));
             body.Controls.Add(note);
@@ -986,22 +1123,36 @@ namespace DR1XXCodeSetup
                 SetStatus("Копирование файлов…", 18);
                 totalBytes = Core.CopyPayload(temp, _dir, delegate(int done, int total, string name)
                 {
-                    int pct = 18 + (int)(66.0 * done / Math.Max(1, total));
+                    int pct = 18 + (int)(60.0 * done / Math.Max(1, total));
                     SetStatus("Копирование: " + name, pct);
                 });
 
-                SetStatus("Создание ярлыков…", 88);
+                bool rustOk = false;
+                if (_skipRust)
+                {
+                    Core.Log("rust: skipped by --skip-rust");
+                }
+                else
+                {
+                    SetStatus("Проверка Rust…", 82);
+                    rustOk = Core.EnsureRust(delegate(string msg) { SetStatus(msg, -1); });
+                }
+
+                SetStatus("Создание ярлыков…", 93);
                 Core.CreateShortcuts(_dir);
 
-                SetStatus("Регистрация в Windows…", 94);
+                SetStatus("Регистрация в Windows…", 97);
                 Core.RegisterInstall(_dir, totalBytes);
 
                 try { Directory.Delete(temp, true); }
                 catch { }
                 temp = null;
 
-                Core.Log("install ok: " + _dir + " bytes=" + totalBytes);
-                SetStatus("Готово! " + Core.Product + " установлен.", 100);
+                Core.Log("install ok: " + _dir + " bytes=" + totalBytes + " rust=" + (rustOk ? "ok" : "skipped"));
+                if (rustOk)
+                    SetStatus("Готово! " + Core.Product + " установлен.", 100);
+                else
+                    SetStatus("Готово! " + Core.Product + " установлен. Rust не установлен — подробности в журнале установки.", 100);
                 _state = 2;
                 _lblPath.Text = "Установлен в: " + _dir;
                 if (!_noLaunch)
@@ -1244,6 +1395,7 @@ namespace DR1XXCodeSetup
             bool silent = false;
             bool noLaunch = false;
             bool keepData = false;
+            bool skipRust = false;
             string dirOverride = null;
             for (int i = 0; i < args.Length; i++)
             {
@@ -1251,6 +1403,7 @@ namespace DR1XXCodeSetup
                 if (a == "--silent" || a == "/s" || a == "/silent") silent = true;
                 else if (a == "--no-launch") noLaunch = true;
                 else if (a == "--keep-data") keepData = true;
+                else if (a == "--skip-rust") skipRust = true;
                 else if (a == "--dir" && i + 1 < args.Length) dirOverride = args[++i];
                 else if (a == "--help" || a == "-h" || a == "/?")
                 {
@@ -1261,7 +1414,8 @@ namespace DR1XXCodeSetup
                         "  --silent        без интерфейса (код возврата 0 = успех)\r\n" +
                         (IsUninstaller
                             ? "  --keep-data     сохранить настройки и данные\r\n"
-                            : "  --no-launch     не запускать DR1XXCode после установки\r\n") +
+                            : "  --no-launch     не запускать DR1XXCode после установки\r\n" +
+                              "  --skip-rust     не устанавливать Rust, даже если его нет\r\n") +
                         "  --dir <папка>   другая папка установки",
                         Core.Product,
                         MessageBoxButtons.OK,
@@ -1273,7 +1427,7 @@ namespace DR1XXCodeSetup
 #if UNINSTALLER
             return UninstallerMode.Run(dir, silent, keepData);
 #else
-            return InstallerMode.Run(dir, silent, noLaunch);
+            return InstallerMode.Run(dir, silent, noLaunch, skipRust);
 #endif
         }
 
@@ -1287,22 +1441,32 @@ namespace DR1XXCodeSetup
 #if !UNINSTALLER
     internal static class InstallerMode
     {
-        public static int Run(string dir, bool silent, bool noLaunch)
+        public static int Run(string dir, bool silent, bool noLaunch, bool skipRust)
         {
             if (silent)
             {
                 string temp = null;
                 try
                 {
-                    Core.Log("silent install start: " + dir);
+                    Core.Log("silent install start: " + dir + " skipRust=" + skipRust);
                     Core.CloseRunning(dir, true, null);
                     temp = Core.ExtractPayload();
                     Core.VerifyManifest(temp);
                     long total = Core.CopyPayload(temp, dir, null);
+                    bool rustOk;
+                    if (skipRust)
+                    {
+                        Core.Log("rust: skipped by --skip-rust");
+                        rustOk = false;
+                    }
+                    else
+                    {
+                        rustOk = Core.EnsureRust(null);
+                    }
                     Core.CreateShortcuts(dir);
                     Core.RegisterInstall(dir, total);
                     try { Directory.Delete(temp, true); } catch { }
-                    Core.Log("silent install ok");
+                    Core.Log("silent install ok (rust=" + (rustOk ? "ok" : "skipped") + ")");
                     return 0;
                 }
                 catch (Exception ex)
@@ -1314,7 +1478,7 @@ namespace DR1XXCodeSetup
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            using (SetupForm form = new SetupForm(dir, noLaunch))
+            using (SetupForm form = new SetupForm(dir, noLaunch, skipRust))
             {
                 Application.Run(form);
             }

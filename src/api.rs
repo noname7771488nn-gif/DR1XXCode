@@ -319,6 +319,57 @@ impl Api {
     pub fn limits(&self) -> Result<Value, String> {
         self.get("/api/experimental/usage/limits")
     }
+
+    /// Auto JB state of the engine (`/_olliecode/abliterated`).
+    pub fn auto_jb_status(&self) -> Result<Value, String> {
+        self.get("/_olliecode/abliterated")
+    }
+
+    /// Enable or disable Auto JB. The engine reads `?enabled=1|0` and stores
+    /// the flag in its own `olliecode-abliterated.json` state file.
+    pub fn auto_jb_set_enabled(&self, enabled: bool) -> Result<Value, String> {
+        self.request(
+            Method::POST,
+            &format!("/_olliecode/abliterated?enabled={}", u8::from(enabled)),
+            None,
+            Some(Duration::from_secs(15)),
+        )
+        .map(|(_, v)| v)
+    }
+
+    /// Bundled / custom Auto JB instruction set and its size limit.
+    pub fn auto_jb_content(&self) -> Result<Value, String> {
+        self.get("/_olliecode/abliterated/content")
+    }
+
+    /// Save a custom instruction set (`{ "content": "..." }`) or reset it to
+    /// the bundled sheet (`{ "reset": true }`).
+    pub fn auto_jb_save_content(&self, body: Value) -> Result<Value, String> {
+        self.post("/_olliecode/abliterated/content", body)
+            .map_err(|e| strip_http_prefix(e))
+    }
+
+    /// Ask the engine network shield to switch IP / reset usage now.
+    pub fn egress_rotate(&self, body: Value) -> Result<Value, String> {
+        self.request(
+            Method::POST,
+            "/_olliecode/egress/rotate",
+            Some(body),
+            Some(Duration::from_secs(240)),
+        )
+        .map(|(_, v)| v)
+    }
+}
+
+/// Turn `HTTP 400: content is empty` into the plain engine message the old
+/// desktop app showed in its Auto JB dialog.
+pub fn strip_http_prefix(err: String) -> String {
+    if let Some(rest) = err.strip_prefix("HTTP ") {
+        if let Some((_, msg)) = rest.split_once(": ") {
+            return msg.to_string();
+        }
+    }
+    err
 }
 
 pub fn enc(s: &str) -> String {

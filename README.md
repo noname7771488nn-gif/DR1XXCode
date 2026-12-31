@@ -1,14 +1,14 @@
 ![DR1XXCode — Северное сияние](assets/cover.png)
 
-# DR1XXCode 1.1.0 · LUMINA
+# DR1XXCode 1.0.0 Beta · LUMINA
 
 Нативный клиент OpenCode на Rust и egui. При запуске открывается поле для новой задачи. История, поиск и настройки находятся слева. Для работы только с перепиской нажмите **F11**.
 
 ## Скачать
 
-[Релиз 1.1.0](https://github.com/noname7771488nn-gif/DR1XXCode/releases/tag/v1.1.0) · [Установщик Windows](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.1.0/DR1XXCode-Setup.exe) · [Linux x86_64](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.1.0/DR1XXCode-Linux-x86_64.tar.gz) · [macOS из исходников](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.1.0/DR1XXCode-macOS-Installer.tar.gz)
+[Релиз 1.0.0 Beta](https://github.com/noname7771488nn-gif/DR1XXCode/releases/tag/v1.0.0-beta) · [Установщик Windows](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.0-beta/DR1XXCode-Setup.exe) · [Linux x86_64](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.0-beta/DR1XXCode-Linux-x86_64.tar.gz) · [macOS из исходников](https://github.com/noname7771488nn-gif/DR1XXCode/releases/download/v1.0.0-beta/DR1XXCode-macOS-Installer.tar.gz)
 
-Если уже установлена более ранняя сборка 1.1.0, запустите новый установщик вручную: проверка обновлений сравнивает номера версий.
+Если уже установлена сборка 1.1.0, сохраните черновики, закройте приложение и запустите новый установщик вручную: номер версии стал ниже (бета 1.0.0), поэтому автоматическая проверка обновлений не предложит эту сборку.
 
 ## Как пользоваться
 
@@ -33,7 +33,11 @@
 
 **Рабочие страницы.** В «Агентах» доступен Build и последние задачи. «Навыки» содержат поиск по встроенным шаблонам. «Статистика» показывает расход токенов по данным движка и распределение чатов по дате последнего обновления.
 
-**Оформление.** В палитре 19 тем. Наведите курсор для временного просмотра, нажмите для сохранения. Для холодного графита выберите Midnight, для светлого фона — Porcelain. В разделе «Звёздочка» можно изменить цвет и размер компаньона. Чтобы вернуть стеклянный кристалл, выключите «Пиксельный облик». Синтезированные звуки воспроизводятся на Windows. [Подробнее о LUMINA](docs/lumina.md).
+**Auto JB.** В нижнем ряду поля ввода есть переключатель `Auto JB` и кнопка-карандаш. Переключатель включает подмену инструкций проекта (`AGENTS.md`) для каждого запроса к модели; карандаш открывает окно «Auto JB instructions» с редактором текста, набором до 25 именованных пресетов, сохранением, удалением и сбросом к пустому набору по умолчанию. При сохранении непустых инструкций Auto JB включается автоматически. Пресеты хранятся в `auto-jb-presets.json` рядом с данными приложения. Функция работает с движком, который поддерживает `/_olliecode/abliterated` (в Windows он уже входит в установщик).
+
+**Shield и сеть.** Рядом с Auto JB внизу поля ввода находится пилюля Network Shield: статус (`Setup Needed`, `Shield On`, `Shield Paused`, `Auto-Reset` и т. д.), замаскированный IP с кодом colo, глаз для показа адреса и кнопка быстрого переключения IP / сброса лимита. Нажатие на основную часть открывает окно Usage Shield.
+
+**Оформление.** В палитре 19 тем. Наведите курсор для временного просмотра, нажмите для сохранения. Для холодного графита выберите Midnight, для светлого фона — Porcelain. В разделе «Звёздочка» можно изменить цвет и размер компаньона. По умолчанию включена обычная стеклянная звёздочка; пиксельный облик включается отдельно («Пиксельный облик»). Синтезированные звуки воспроизводятся на Windows. [Подробнее о LUMINA](docs/lumina.md).
 
 **Зимний вечер.** В «Оформлении» доступны три режима: «Авто» (с 15 декабря по 10 января включительно по местному времени), «Всегда» и «Выкл.». Зимнее оформление временно заменяет обычную палитру. Выбор обычной темы во время зимнего режима отключает его. Снег, огоньки и шапку можно отключать отдельно. В переписке снег и гирлянда скрыты, в режиме концентрации скрыта и звёздочка.
 
@@ -67,11 +71,11 @@ cargo build --release
 
 ### Установщик
 
-`installer\build-installer.ps1` собирает `DR1XXCode-Setup.exe` — один файл для установки без прав администратора (в `%LOCALAPPDATA%\Programs\DR1XXCode`, ярлыки в меню «Пуск» и на рабочем столе, запись в «Удаление программ», деинсталлятор `DR1XXCode-Uninstall.exe`). Внутрь упаковываются `DR1XXCode.exe`, `opencode-cli.exe`, `wireproxy.exe`, иконка, README и лицензия; целостность проверяется по SHA-256. Окно установщика/деинсталлятора масштабируется под DPI (100–200 %), текст переносится по ширине и ничего не обрезается; прогресс — собственный скруглённый индикатор. Готовые `DR1XXCode-Setup.exe` и `DR1XXCode-Uninstall.exe` публикуются в [GitHub Releases](https://github.com/noname7771488nn-gif/DR1XXCode/releases).
+`installer\build-installer.ps1` собирает `DR1XXCode-Setup.exe` — один файл для установки без прав администратора (в `%LOCALAPPDATA%\Programs\DR1XXCode`, ярлыки в меню «Пуск» и на рабочем столе, запись в «Удаление программ», деинсталлятор `DR1XXCode-Uninstall.exe`). Внутрь упаковываются `DR1XXCode.exe`, `opencode-cli.exe`, `wireproxy.exe`, иконка, README и лицензия; целостность проверяется по SHA-256. Если в системе ещё нет Rust, установщик скачает `rustup-init.exe` и поставит минимальный стабильный тулчейн для текущего пользователя (флаг `--skip-rust` отключает этот шаг; без сети установка приложения всё равно завершится, а причина попадёт в журнал `%TEMP%\DR1XXCode-Setup.log`). Окно установщика/деинсталлятора масштабируется под DPI (100–200 %), текст переносится по ширине и ничего не обрезается; прогресс — собственный скруглённый индикатор. Готовые `DR1XXCode-Setup.exe` и `DR1XXCode-Uninstall.exe` публикуются в [GitHub Releases](https://github.com/noname7771488nn-gif/DR1XXCode/releases).
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\installer\build-installer.ps1
-# тихая установка: DR1XXCode-Setup.exe --silent   (ещё есть --no-launch, --dir <папка>)
+# тихая установка: DR1XXCode-Setup.exe --silent   (ещё есть --no-launch, --skip-rust, --dir <папка>)
 ```
 
 Нужны .NET Framework 4.x (`csc.exe` входит в Windows) и установленный olliEcode Free (из него берутся `opencode-cli.exe` и `wireproxy.exe`; можно указать `-EngineDir`). Готовый установщик и `DR1XXCode-Uninstall.exe` появятся в `dist\`.
@@ -88,10 +92,11 @@ cd DR1XXCode-Linux-x86_64
 ./install.sh                # для текущего пользователя, без root
 # ./install.sh --system     # в /opt/DR1XXCode (через sudo)
 # ./install.sh --silent     # тихий режим, лог в /tmp/DR1XXCode-install.log
+# ./install.sh --skip-deps  # не ставить зависимости (только файлы приложения)
 ./uninstall.sh [--purge]    # удалить (--purge — вместе с настройками)
 ```
 
-Установщик кладёт программу в `~/.local/opt/DR1XXCode/DR1XXCode`, команду `dr1xxcode` — в `~/.local/bin`, ярлык `dr1xxcode.desktop` — в `~/.local/share/applications`, иконку — в `~/.local/share/icons/hicolor/256x256/apps`. Если в архиве нет готового бинарника (или вы запускаете из папки с исходниками), `install.sh` сам вызовет `cargo build --release`, а при отсутствии Rust — установит rustup. Для обновления из приложения используется `install.sh --silent --update`: бинарник заменяется атомарно и приложение перезапускается.
+Установщик кладёт программу в `~/.local/opt/DR1XXCode/DR1XXCode`, команду `dr1xxcode` — в `~/.local/bin`, ярлык `dr1xxcode.desktop` — в `~/.local/share/applications`, иконку — в `~/.local/share/icons/hicolor/256x256/apps`. Он сам ставит всё нужное для работы: системные библиотеки GUI (X11/Wayland/OpenGL) через `apt`/`dnf`/`pacman`/`zypper`/`apk` (если чего-то не хватает), Rust через rustup (минимальный профиль), движок OpenCode CLI через официальный установщик `https://opencode.ai/install` и `wireproxy` из GitHub Releases для WARP Direct. В тихом режиме и при обновлении менеджер пакетов вызывается только через `sudo -n` (без запроса пароля); если прав или сети нет, установка приложения продолжается, а предупреждение попадает в лог. Если в архиве нет готового бинарника (или вы запускаете из папки с исходниками), `install.sh` дополнительно поставит C-компилятор (`gcc`/`make`) и вызовет `cargo build --release`. Для обновления из приложения используется `install.sh --silent --update`: бинарник заменяется атомарно и приложение перезапускается.
 
 **macOS** (`DR1XXCode-macOS-Installer.tar.gz`):
 
@@ -102,7 +107,7 @@ cd DR1XXCode-macOS-Installer
 ./uninstall.command         # удалить приложение (спросит про настройки)
 ```
 
-`install.sh` проверяет наличие Rust (при отсутствии ставит rustup минимальным профилем), собирает `DR1XXCode` (`cargo build --release`), создаёт подписанный ad-hoc бандл `DR1XXCode.app` с иконкой `DR1XXCode.icns` и `Info.plist`, кладёт его в `~/Applications` (с `--system` — в `/Applications`) и запускает. Рядом появляется `DR1XXCode Uninstall.command`. Требуются Xcode Command Line Tools (`xcode-select --install`) и около 2–3 минут на первую сборку. Если Finder не даёт открыть `install.command` из скачанного архива (карантин Gatekeeper), выполните в Терминале `cd DR1XXCode-macOS-Installer && bash install.sh` или `xattr -dr com.apple.quarantine DR1XXCode-macOS-Installer`.
+`install.sh` сам ставит всё нужное: Xcode Command Line Tools (через `softwareupdate`; при отсутствии — `xcode-select --install`), Rust через rustup минимальным профилем, движок OpenCode CLI через `https://opencode.ai/install` и `wireproxy` из GitHub Releases. Затем собирает `DR1XXCode` (`cargo build --release`), кладёт движок и `wireproxy` внутрь `DR1XXCode.app/Contents/Resources`, создаёт подписанный ad-hoc бандл с иконкой `DR1XXCode.icns` и `Info.plist`, устанавливает его в `~/Applications` (с `--system` — в `/Applications`) и запускает. Рядом появляется `DR1XXCode Uninstall.command`. Первая сборка занимает около 2–3 минут (плюс время на установку Xcode CLT и Rust при их отсутствии); флаг `--skip-deps` пропускает установку зависимостей. Если Finder не даёт открыть `install.command` из скачанного архива (карантин Gatekeeper), выполните в Терминале `cd DR1XXCode-macOS-Installer && bash install.sh` или `xattr -dr com.apple.quarantine DR1XXCode-macOS-Installer`.
 
 Сборка релизных архивов (запускается на Windows/Linux/macOS с Python 3):
 

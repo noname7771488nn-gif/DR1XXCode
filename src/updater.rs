@@ -17,16 +17,16 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Current application version (must match assets/DR1XXCode.rc, installer and Cargo.toml).
-pub const APP_VERSION: &str = "1.1.0";
+pub const APP_VERSION: &str = "1.0.0-beta";
 pub const GITHUB_REPO: &str = "noname7771488nn-gif/DR1XXCode";
 pub const REPO_PAGE: &str = "https://github.com/noname7771488nn-gif/DR1XXCode";
 pub const RELEASES_PAGE: &str = "https://github.com/noname7771488nn-gif/DR1XXCode/releases";
 
 #[derive(Clone, Debug, Default)]
 pub struct UpdateInfo {
-    /// Latest version without the leading "v" (e.g. "1.1.0").
+    /// Latest version without the leading "v" (e.g. "1.0.0-beta").
     pub latest: Option<String>,
-    /// Release tag (e.g. "v1.1.0").
+    /// Release tag (e.g. "v1.0.0-beta").
     pub tag: String,
     /// Direct download URL of the installer asset for this OS, when present.
     pub url: Option<String>,

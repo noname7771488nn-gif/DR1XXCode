@@ -576,7 +576,7 @@ impl Default for AppPrefs {
             star_comments: true,
             star_events: true,
             star_eyes: true,
-            star_pixel: true,
+            star_pixel: false,
             star_mood_glow: true,
             star_seasonal: true,
             winter_always: false,
@@ -3045,19 +3045,41 @@ fn nav_page_header(ui: &mut egui::Ui, width: f32, title: &str, subtitle: &str) {
     p.galley(egui::pos2(r.left(), r.top() + 38.0), g, text_muted());
 }
 
-fn model_selector_widget(ui: &mut egui::Ui, model: Option<&ModelItem>, menu_open: bool) -> egui::Response {
+fn measure_ui_text(ui: &egui::Ui, text: &str, font: FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_string(), font, text_muted())
+        .size()
+        .x
+}
+
+fn auto_jb_pill_width(ui: &egui::Ui) -> f32 {
+    let text_w = measure_ui_text(ui, "Auto JB", font_semibold(11.5));
+    (8.0 + text_w + 6.0 + 22.0 + 8.0 + 1.0 + 26.0).round()
+}
+
+/// `(with metadata, without metadata)` widths of the Network Shield pill.
+fn egress_pill_widths(ui: &egui::Ui, info: &EgressPillInfo) -> (f32, f32) {
+    let label_w = measure_ui_text(ui, &info.label, font_semibold(11.5));
+    let buttons = (if info.has_ip { 28.0 } else { 0.0 }) + 28.0;
+    let compact = 10.0 + 7.0 + 6.0 + label_w + 10.0 + buttons;
+    let meta_w = measure_ui_text(ui, &info.meta, FontId::new(10.5, FontFamily::Monospace));
+    let full = compact + 6.0 + 1.0 + 7.0 + meta_w;
+    (full.round(), compact.round())
+}
+
+fn model_selector_widget(
+    ui: &mut egui::Ui,
+    model: Option<&ModelItem>,
+    menu_open: bool,
+    reserved_after: f32,
+) -> egui::Response {
     let name = model
         .map(|m| m.name.clone())
         .unwrap_or_else(|| "Модель недоступна".to_string());
     let col = text_muted();
     let font = FontId::new(13.0, FontFamily::Proportional);
     let full = ui.painter().layout_no_wrap(name, font.clone(), col);
-    let reserve = if model.is_some_and(|m| m.variants.len() > 1) {
-        158.
-    } else {
-        46.
-    };
-    let max_name = (ui.available_width() - reserve - 38.).clamp(40., 320.);
+    let max_name = (ui.available_width() - reserved_after - 38.0).clamp(40.0, 320.0);
     let text_w = full.size().x.min(max_name);
     let w = 11.0 + text_w + 4.0 + 16.0 + 7.0;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
@@ -3107,6 +3129,11 @@ fn model_selector_widget(ui: &mut egui::Ui, model: Option<&ModelItem>, menu_open
 }
 
 /// Composer variant picker ("Max" / "High" ...), same flat 28px style.
+fn variant_selector_width(ui: &egui::Ui, label: &str) -> f32 {
+    let tw = measure_ui_text(ui, label, FontId::proportional(12.0)).min(74.0);
+    11.0 + tw + 4.0 + 16.0 + 7.0
+}
+
 fn variant_selector_widget(
     ui: &mut egui::Ui,
     variants: &[String],
@@ -3116,7 +3143,7 @@ fn variant_selector_widget(
     let label = current.map(capitalize).unwrap_or_else(|| "Стандарт".to_string());
     let enabled = variants.len() > 1;
     let col = if enabled { text_muted() } else { text_faint() };
-    let mut job = egui::text::LayoutJob::simple_singleline(label, FontId::proportional(12.), col);
+    let mut job = egui::text::LayoutJob::simple_singleline(label.clone(), FontId::proportional(12.), col);
     job.wrap = egui::text::TextWrapping::truncate_at_width(74.);
     let g = ui.painter().layout_job(job);
     let w = 11.0 + g.size().x + 4.0 + 16.0 + 7.0;
@@ -3149,6 +3176,273 @@ fn variant_selector_widget(
             .on_hover_text("Выбрать вариант модели")
     } else {
         resp.on_hover_text("У этой модели один вариант")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Auto JB: presets + engine helpers (parity with the old olliEcode editor)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+struct AutoJbPreset {
+    id: String,
+    name: String,
+    content: String,
+}
+
+fn auto_jb_presets_path() -> std::path::PathBuf {
+    app_data_dir().join("auto-jb-presets.json")
+}
+
+fn load_auto_jb_presets() -> Vec<AutoJbPreset> {
+    let Ok(text) = std::fs::read_to_string(auto_jb_presets_path()) else {
+        return Vec::new();
+    };
+    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(arr) = v.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|e| {
+            let id = e.get("id")?.as_str()?;
+            let name = e.get("name")?.as_str()?;
+            let content = e.get("content")?.as_str()?;
+            Some(AutoJbPreset {
+                id: id.to_string(),
+                name: name.to_string(),
+                content: content.to_string(),
+            })
+        })
+        .collect()
+}
+
+fn save_auto_jb_presets(list: &[AutoJbPreset]) {
+    let path = auto_jb_presets_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let arr = Value::Array(
+        list.iter()
+            .map(|p| {
+                serde_json::json!({
+                    "id": p.id,
+                    "name": p.name,
+                    "content": p.content,
+                })
+            })
+            .collect(),
+    );
+    if let Ok(text) = serde_json::to_string_pretty(&arr) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn new_auto_jb_preset_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("preset-{ms:x}-{seq:x}")
+}
+
+/// JS `.length` counts UTF-16 code units; the engine's 750000-char limit and
+/// the old dialog counter both use it.
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+#[derive(Clone, Copy)]
+enum EgressAction {
+    Open,
+    ToggleReveal,
+    Rotate,
+}
+
+#[derive(Clone, Debug)]
+struct EgressPillInfo {
+    tone: &'static str,
+    label: String,
+    meta: String,
+    has_ip: bool,
+    rotating: bool,
+}
+
+fn egress_method_label_ui(method: &str) -> &'static str {
+    match method {
+        "wireguard" => "WireGuard",
+        "ssh-tunnel" => "SSH",
+        "cloudflare-worker" => "CF Proxy",
+        "cloudflare-warp" => "WARP",
+        "proxy-pool" => "Proxy Pool",
+        "tor" => "Tor",
+        "auto" => "Auto",
+        _ => "Direct",
+    }
+}
+
+/// Status pill shown at the bottom of the workspace, ported from the old
+/// olliEcode Network Shield pill (`A$n` / `H$n` in the desktop renderer).
+fn egress_pill_info(v: &Value, reveal: bool, local_rotating: bool) -> EgressPillInfo {
+    let state_rotating = v
+        .pointer("/state/rotating")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let state = v.get("state");
+    let auto_rotate = v
+        .pointer("/config/autoRotateOnLimit")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let current_ip = state
+        .and_then(|s| s.get("currentIp"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let current_colo = state
+        .and_then(|s| s.get("currentColo"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let has_ip = !current_ip.is_empty();
+    let meta = if has_ip {
+        let shown = if reveal {
+            current_ip.to_string()
+        } else {
+            "••••••••".to_string()
+        };
+        if current_colo.is_empty() {
+            shown
+        } else {
+            format!("{shown} · {current_colo}")
+        }
+    } else if auto_rotate {
+        "Auto-Reset Ready".to_string()
+    } else {
+        "Off".to_string()
+    };
+
+    if !v.is_object() || v.is_null() {
+        return EgressPillInfo {
+            tone: if local_rotating { "rotating" } else { "armed" },
+            label: if local_rotating { "Switching…" } else { "Shield" }.to_string(),
+            meta: "Connecting".to_string(),
+            has_ip: false,
+            rotating: local_rotating,
+        };
+    }
+
+    let cfg_enabled = v
+        .pointer("/config/enabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let method = v
+        .pointer("/config/activeMethod")
+        .and_then(Value::as_str)
+        .unwrap_or("direct");
+    let caps = v.get("capabilities");
+    let warp_installed = caps
+        .and_then(|c| c.get("warpInstalled"))
+        .and_then(Value::as_bool);
+    let warp_connected = caps
+        .and_then(|c| c.get("warpConnected"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let warp_proxy_open = caps
+        .and_then(|c| c.get("warpProxyOpen"))
+        .and_then(Value::as_bool);
+    let warp_status = caps
+        .and_then(|c| c.get("warpStatusText"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let tor_port_open = caps
+        .and_then(|c| c.get("torPortOpen"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let (tone, label): (&'static str, String) = if local_rotating {
+        ("rotating", "Switching…".to_string())
+    } else if state_rotating {
+        ("rotating", "Resetting…".to_string())
+    } else if !cfg_enabled || method == "direct" {
+        if auto_rotate {
+            ("armed", "Auto-Reset".to_string())
+        } else {
+            ("direct", "Shield Off".to_string())
+        }
+    } else {
+        match method {
+            "cloudflare-warp" => {
+                if warp_installed == Some(false) {
+                    ("armed", "Setup Needed".to_string())
+                } else if warp_connected && warp_proxy_open != Some(false) {
+                    ("protected", "Shield On".to_string())
+                } else if warp_status.to_lowercase().contains("connecting") {
+                    ("rotating", "Connecting…".to_string())
+                } else if !warp_connected {
+                    ("armed", "Shield Paused".to_string())
+                } else {
+                    ("protected", "Shield On".to_string())
+                }
+            }
+            "tor" => {
+                if !tor_port_open {
+                    ("armed", "Starting…".to_string())
+                } else {
+                    ("protected", "Shield On".to_string())
+                }
+            }
+            "proxy-pool" => {
+                let proxies = v
+                    .pointer("/config/proxies")
+                    .and_then(Value::as_array);
+                let idx = v
+                    .pointer("/config/activeProxyIndex")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let chain = v
+                    .pointer("/config/chainProxiesViaWarp")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let active = proxies
+                    .and_then(|list| list.get(idx))
+                    .or_else(|| {
+                        proxies.and_then(|list| {
+                            list.iter().find(|p| {
+                                p.get("enabled").and_then(Value::as_bool).unwrap_or(false)
+                            })
+                        })
+                    });
+                let via_warp = active
+                    .and_then(|p| p.get("viaWarp"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(chain);
+                if via_warp {
+                    if warp_installed == Some(false) {
+                        ("armed", "WARP Needed".to_string())
+                    } else if !warp_connected {
+                        ("armed", "Connect WARP".to_string())
+                    } else {
+                        ("protected", "Shield (WARP+Proxy)".to_string())
+                    }
+                } else {
+                    ("protected", "Shield (Proxy Pool)".to_string())
+                }
+            }
+            other => (
+                "protected",
+                format!("Shield ({})", egress_method_label_ui(other)),
+            ),
+        }
+    };
+
+    EgressPillInfo {
+        tone,
+        label,
+        meta,
+        has_ip,
+        rotating: local_rotating || state_rotating,
     }
 }
 
@@ -3528,6 +3822,33 @@ pub struct App {
     provider_focus: bool,
     provider_confirm_remove: Option<String>,
     provider_custom: Vec<crate::provider::CustomProvider>,
+    // ---- Auto JB (engine `/_olliecode/abliterated*`, pill + instructions modal)
+    auto_jb_ready: bool,
+    auto_jb_enabled: bool,
+    auto_jb_busy: bool,
+    auto_jb_modal_open: bool,
+    auto_jb_modal_anim: f32,
+    auto_jb_loading: bool,
+    auto_jb_saving: bool,
+    auto_jb_content: String,
+    auto_jb_default: String,
+    auto_jb_custom: bool,
+    auto_jb_max: usize,
+    auto_jb_error: Option<String>,
+    auto_jb_presets: Vec<AutoJbPreset>,
+    auto_jb_selected: String,
+    auto_jb_preset_name_open: bool,
+    auto_jb_preset_name: String,
+    auto_jb_focus_preset_name: bool,
+    auto_jb_confirm_delete_prompt: bool,
+    auto_jb_confirm_delete_preset: bool,
+    auto_jb_close_after_save: bool,
+    auto_jb_pending_select: Option<String>,
+    auto_jb_preset_menu_open: bool,
+    // ---- Engine egress pill (Network Shield status / quick rotate)
+    egress_json: Value,
+    egress_reveal: bool,
+    egress_rotating: bool,
 }
 
 impl App {
@@ -3720,6 +4041,31 @@ impl App {
             provider_focus: false,
             provider_confirm_remove: None,
             provider_custom: Vec::new(),
+            auto_jb_ready: false,
+            auto_jb_enabled: false,
+            auto_jb_busy: false,
+            auto_jb_modal_open: false,
+            auto_jb_modal_anim: 0.0,
+            auto_jb_loading: false,
+            auto_jb_saving: false,
+            auto_jb_content: String::new(),
+            auto_jb_default: String::new(),
+            auto_jb_custom: false,
+            auto_jb_max: 750_000,
+            auto_jb_error: None,
+            auto_jb_presets: load_auto_jb_presets(),
+            auto_jb_selected: "default".to_string(),
+            auto_jb_preset_name_open: false,
+            auto_jb_preset_name: String::new(),
+            auto_jb_focus_preset_name: false,
+            auto_jb_confirm_delete_prompt: false,
+            auto_jb_confirm_delete_preset: false,
+            auto_jb_close_after_save: false,
+            auto_jb_pending_select: None,
+            auto_jb_preset_menu_open: false,
+            egress_json: Value::Null,
+            egress_reveal: false,
+            egress_rotating: false,
         }
     }
 
@@ -4075,11 +4421,13 @@ impl App {
                     old,
                     v2,
                     egress,
+                    egress_data,
                     shield,
                 } => {
                     self.old_status = old;
                     self.v2_status = v2;
                     self.egress = egress;
+                    self.egress_json = egress_data;
                     self.shield_card = shield_card_for_mode(&shield.mode);
                     self.shield = shield;
                     if !self.settings_loaded {
@@ -4088,6 +4436,127 @@ impl App {
                             self.settings_loaded = true;
                         }
                     }
+                }
+                Evt::AutoJbStatus {
+                    ok,
+                    enabled,
+                    error,
+                } => {
+                    let was_busy = self.auto_jb_busy;
+                    self.auto_jb_busy = false;
+                    if ok {
+                        self.auto_jb_ready = true;
+                        self.auto_jb_enabled = enabled;
+                    } else {
+                        if was_busy || (error.is_some() && self.auto_jb_ready) {
+                            if let Some(err) = error {
+                                self.show_toast(format!("Auto JB: {err}"));
+                            } else {
+                                self.show_toast("Auto JB: не удалось изменить состояние.".to_string());
+                            }
+                        }
+                    }
+                }
+                Evt::AutoJbContent {
+                    ok,
+                    content,
+                    default,
+                    custom,
+                    max,
+                    error,
+                } => {
+                    self.auto_jb_loading = false;
+                    if ok {
+                        self.auto_jb_content = content.clone();
+                        self.auto_jb_default = default;
+                        self.auto_jb_custom = custom;
+                        if max > 0 {
+                            self.auto_jb_max = max;
+                        }
+                        self.auto_jb_error = None;
+                        self.auto_jb_selected = if custom {
+                            self.auto_jb_presets
+                                .iter()
+                                .find(|p| p.content == content)
+                                .map(|p| p.id.clone())
+                                .unwrap_or_else(|| "custom".to_string())
+                        } else {
+                            "default".to_string()
+                        };
+                    } else {
+                        self.auto_jb_error = Some(error.unwrap_or_else(|| "Unknown error".into()));
+                    }
+                }
+                Evt::AutoJbSaved {
+                    ok,
+                    reset,
+                    content,
+                    custom,
+                    default,
+                    max,
+                    enabled,
+                    error,
+                } => {
+                    self.auto_jb_saving = false;
+                    if let Some(en) = enabled {
+                        self.auto_jb_ready = true;
+                        self.auto_jb_enabled = en;
+                    }
+                    if ok {
+                        self.auto_jb_error = None;
+                        self.auto_jb_custom = custom;
+                        self.auto_jb_content = content.clone();
+                        if reset {
+                            self.auto_jb_default = default;
+                            if max > 0 {
+                                self.auto_jb_max = max;
+                            }
+                            self.auto_jb_selected = "default".to_string();
+                            self.auto_jb_pending_select = None;
+                        } else {
+                            let trimmed = !content.trim().is_empty();
+                            if let Some(sel) = self.auto_jb_pending_select.take() {
+                                self.auto_jb_selected = if trimmed { sel } else { "default".to_string() };
+                            } else {
+                                self.auto_jb_selected = if !trimmed {
+                                    "default".to_string()
+                                } else if let Some(p) = self
+                                    .auto_jb_presets
+                                    .iter()
+                                    .find(|p| p.content == content)
+                                {
+                                    p.id.clone()
+                                } else {
+                                    "custom".to_string()
+                                };
+                            }
+                        }
+                        self.auto_jb_confirm_delete_prompt = false;
+                        self.auto_jb_confirm_delete_preset = false;
+                        if self.auto_jb_close_after_save {
+                            self.auto_jb_close_after_save = false;
+                            self.auto_jb_modal_open = false;
+                            self.play_sfx(crate::sound::Sfx::Done);
+                        }
+                    } else {
+                        self.auto_jb_pending_select = None;
+                        self.auto_jb_close_after_save = false;
+                        self.auto_jb_error = Some(error.unwrap_or_else(|| "Unknown error".into()));
+                        self.play_sfx(crate::sound::Sfx::Error);
+                    }
+                }
+                Evt::EgressRotated {
+                    ok: _,
+                    title,
+                    description,
+                } => {
+                    self.egress_rotating = false;
+                    if description.is_empty() {
+                        self.show_toast(title);
+                    } else {
+                        self.show_toast(format!("{title} — {description}"));
+                    }
+                    self.send(Cmd::RefreshWarp);
                 }
                 Evt::ShieldDone {
                     title,
@@ -4272,6 +4741,7 @@ impl App {
     fn dialog_open(&self) -> bool {
         self.palette_open
             || self.provider_open
+            || self.auto_jb_modal_open
             || self.appearance_open
             || self.star_pop
             || self.about_pop
@@ -4280,6 +4750,126 @@ impl App {
             || self.warp_open
             || self.sidebar_open
             || self.variant_menu_open
+    }
+
+    fn open_auto_jb_modal(&mut self) {
+        self.auto_jb_presets = load_auto_jb_presets();
+        self.auto_jb_modal_open = true;
+        self.auto_jb_loading = true;
+        self.auto_jb_saving = false;
+        self.auto_jb_error = None;
+        self.auto_jb_content.clear();
+        self.auto_jb_default.clear();
+        self.auto_jb_custom = false;
+        self.auto_jb_max = 750_000;
+        self.auto_jb_selected = "default".to_string();
+        self.auto_jb_preset_name_open = false;
+        self.auto_jb_preset_name.clear();
+        self.auto_jb_focus_preset_name = false;
+        self.auto_jb_confirm_delete_prompt = false;
+        self.auto_jb_confirm_delete_preset = false;
+        self.auto_jb_close_after_save = false;
+        self.auto_jb_pending_select = None;
+        self.auto_jb_preset_menu_open = false;
+        self.auto_jb_modal_anim = if self.motion_enabled() { 0.0 } else { 1.0 };
+        self.send(Cmd::AutoJbLoadContent);
+        self.play_sfx(crate::sound::Sfx::Open);
+    }
+
+    fn close_auto_jb_modal(&mut self) {
+        if self.auto_jb_saving {
+            return;
+        }
+        self.auto_jb_modal_open = false;
+        self.auto_jb_loading = false;
+        self.auto_jb_preset_name_open = false;
+        self.auto_jb_preset_name.clear();
+        self.auto_jb_preset_menu_open = false;
+        self.auto_jb_confirm_delete_prompt = false;
+        self.auto_jb_confirm_delete_preset = false;
+        self.auto_jb_pending_select = None;
+        self.auto_jb_close_after_save = false;
+        self.auto_jb_error = None;
+        self.play_sfx(crate::sound::Sfx::Close);
+    }
+
+    /// Persist a named preset (or update the preset with the same name) and
+    /// save its content as the active Auto JB instruction set.
+    fn auto_jb_save_preset(&mut self) {
+        if self.auto_jb_saving || self.auto_jb_loading {
+            return;
+        }
+        let name = self.auto_jb_preset_name.trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let content = self.auto_jb_content.clone();
+        let existing = self
+            .auto_jb_presets
+            .iter()
+            .position(|p| p.name.to_lowercase() == name.to_lowercase());
+        let id = existing
+            .map(|i| self.auto_jb_presets[i].id.clone())
+            .unwrap_or_else(new_auto_jb_preset_id);
+        let preset = AutoJbPreset {
+            id: id.clone(),
+            name,
+            content: content.clone(),
+        };
+        if let Some(i) = existing {
+            self.auto_jb_presets[i] = preset;
+        } else {
+            self.auto_jb_presets.push(preset);
+            if self.auto_jb_presets.len() > 25 {
+                let drop_n = self.auto_jb_presets.len() - 25;
+                self.auto_jb_presets.drain(0..drop_n);
+            }
+        }
+        save_auto_jb_presets(&self.auto_jb_presets);
+        self.auto_jb_preset_name.clear();
+        self.auto_jb_preset_name_open = false;
+        self.auto_jb_pending_select = Some(id);
+        self.auto_jb_close_after_save = false;
+        self.auto_jb_saving = true;
+        self.auto_jb_error = None;
+        self.send(Cmd::AutoJbSaveContent {
+            content: Some(content),
+        });
+    }
+
+    /// Save the editor contents using the same follow-up rules as the old
+    /// Auto JB dialog: main Save closes the dialog on success.
+    fn auto_jb_save_editor(&mut self, close_after: bool) {
+        if self.auto_jb_saving || self.auto_jb_loading {
+            return;
+        }
+        if utf16_len(&self.auto_jb_content) > self.auto_jb_max {
+            return;
+        }
+        if close_after {
+            self.auto_jb_pending_select = Some(self.auto_jb_selected.clone());
+        } else {
+            self.auto_jb_pending_select = None;
+        }
+        self.auto_jb_close_after_save = close_after;
+        self.auto_jb_saving = true;
+        self.auto_jb_error = None;
+        self.send(Cmd::AutoJbSaveContent {
+            content: Some(self.auto_jb_content.clone()),
+        });
+    }
+
+    /// Reset the instruction set to the bundled sheet ("Clear to empty",
+    /// "Delete prompt" and choosing "Empty (default)").
+    fn auto_jb_reset(&mut self) {
+        if self.auto_jb_saving || self.auto_jb_loading {
+            return;
+        }
+        self.auto_jb_pending_select = None;
+        self.auto_jb_close_after_save = false;
+        self.auto_jb_saving = true;
+        self.auto_jb_error = None;
+        self.send(Cmd::AutoJbSaveContent { content: None });
     }
     /// Switch the LUMINA workspace page with an entrance transition.
     fn go_page(&mut self, page: NavPage) {
@@ -5493,10 +6083,337 @@ impl App {
     // Composer: model selection, prompt templates and send/stop.
     // -----------------------------------------------------------------------
 
+    /// Auto JB pill for the composer footer: label + switch + pencil button.
+    /// Returns `(toggle_clicked, edit_clicked)`.
+    fn auto_jb_pill_widget(&self, ui: &mut egui::Ui) -> (bool, bool) {
+        let enabled = self.auto_jb_enabled;
+        let ready = self.auto_jb_ready;
+        let busy = self.auto_jb_busy;
+        let w = auto_jb_pill_width(ui);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::hover());
+        let edit_w = 26.0;
+        let main_rect = egui::Rect::from_min_max(
+            rect.min,
+            egui::pos2(rect.right() - edit_w, rect.bottom()),
+        );
+        let edit_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - edit_w, rect.top()),
+            rect.max,
+        );
+        let main_clickable = ready && !busy;
+        let main_resp = ui.interact(
+            main_rect,
+            ui.id().with("drx_autojb_main"),
+            if main_clickable { Sense::click() } else { Sense::hover() },
+        );
+        let edit_resp = ui.interact(
+            edit_rect,
+            ui.id().with("drx_autojb_edit"),
+            if ready { Sense::click() } else { Sense::hover() },
+        );
+        let p = ui.painter().clone();
+        let dim = !ready;
+        let fg_main = if enabled { success() } else { text_muted() };
+        let fg_main = if dim { mix(card2(), fg_main, 0.48) } else { fg_main };
+        let mut fill = if enabled {
+            mix(card2(), success(), 0.10)
+        } else {
+            card2()
+        };
+        if dim {
+            fill = mix(fill, bg(), 0.35);
+        }
+        let border_col = if enabled && !dim {
+            mix(border_strong(), success(), 0.48)
+        } else {
+            border()
+        };
+        p.rect_filled(rect, 7.0, fill);
+        p.rect_stroke(
+            rect,
+            7.0,
+            Stroke::new(1.0, border_col),
+            egui::StrokeKind::Inside,
+        );
+        if main_clickable && main_resp.hovered() {
+            let hov = if is_light() {
+                mix(fill, text_strong(), 0.05)
+            } else {
+                mix(fill, Color32::WHITE, 0.045)
+            };
+            p.with_clip_rect(main_rect.shrink(1.0))
+                .rect_filled(rect.shrink(1.0), 6.0, hov);
+        }
+        if ready && edit_resp.hovered() {
+            let hov = if is_light() {
+                mix(fill, text_strong(), 0.05)
+            } else {
+                mix(fill, Color32::WHITE, 0.045)
+            };
+            p.with_clip_rect(edit_rect.shrink(1.0))
+                .rect_filled(rect.shrink(1.0), 6.0, hov);
+        }
+        p.line_segment(
+            [
+                egui::pos2(edit_rect.left(), rect.top() + 1.0),
+                egui::pos2(edit_rect.left(), rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.0, border()),
+        );
+        let label_g = p.layout_no_wrap("Auto JB".to_string(), font_semibold(11.5), fg_main);
+        let text_x = rect.left() + 8.0;
+        let cy = rect.center().y;
+        p.galley(
+            egui::pos2(text_x, cy - label_g.size().y * 0.5),
+            label_g.clone(),
+            fg_main,
+        );
+        let sw = egui::Rect::from_min_size(
+            egui::pos2(text_x + label_g.size().x + 6.0, cy - 6.5),
+            egui::vec2(22.0, 13.0),
+        );
+        let sw_fill = mix(fill, fg_main, if enabled { 0.26 } else { 0.12 });
+        let sw_border = mix(fill, fg_main, if enabled { 0.62 } else { 0.36 });
+        p.rect_filled(sw, 6.5, sw_fill);
+        p.rect_stroke(
+            sw,
+            6.5,
+            Stroke::new(1.0, sw_border),
+            egui::StrokeKind::Inside,
+        );
+        let thumb_x = if enabled {
+            sw.right() - 6.0
+        } else {
+            sw.left() + 6.0
+        };
+        p.circle_filled(egui::pos2(thumb_x, cy), 4.5, fg_main);
+        let edit_col = if !ready {
+            mix(card2(), text_muted(), 0.42)
+        } else if edit_resp.hovered() {
+            text_strong()
+        } else {
+            text_muted()
+        };
+        paint_icon(&p, edit_rect.center(), Icon::Edit, edit_col);
+        let main_resp = if main_clickable {
+            main_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if enabled {
+                    "Auto JB AGENTS.md is the active project instruction"
+                } else {
+                    "Use the workspace AGENTS.md"
+                })
+        } else {
+            main_resp.on_hover_text(if ready {
+                "Auto JB: applying…"
+            } else {
+                "Auto JB is unavailable until the engine is connected"
+            })
+        };
+        let edit_resp = if ready {
+            edit_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Edit Auto JB instructions")
+        } else {
+            edit_resp
+        };
+        (
+            main_resp.clicked() && main_clickable,
+            edit_resp.clicked() && ready,
+        )
+    }
+
+    /// Network Shield egress pill (old footer pill): status + masked IP + eye
+    /// + quick rotate. Clicking the main area opens the Usage Shield dialog.
+    fn egress_pill_widget(
+        &self,
+        ui: &mut egui::Ui,
+        info: &EgressPillInfo,
+        show_meta: bool,
+    ) -> Option<EgressAction> {
+        let (full_w, compact_w) = egress_pill_widths(ui, info);
+        let w = if show_meta { full_w } else { compact_w };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::hover());
+        let rot_w = 28.0;
+        let eye_w = if info.has_ip { 28.0 } else { 0.0 };
+        let main_rect =
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.right() - eye_w - rot_w, rect.bottom()));
+        let eye_rect = if info.has_ip {
+            Some(egui::Rect::from_min_max(
+                egui::pos2(rect.right() - rot_w - eye_w, rect.top()),
+                egui::pos2(rect.right() - rot_w, rect.bottom()),
+            ))
+        } else {
+            None
+        };
+        let rot_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.right() - rot_w, rect.top()),
+            rect.max,
+        );
+        let main_resp = ui.interact(main_rect, ui.id().with("drx_egress_main"), Sense::click());
+        let eye_resp = eye_rect.map(|r| {
+            ui.interact(r, ui.id().with("drx_egress_eye"), Sense::click())
+        });
+        let rot_resp = ui.interact(
+            rot_rect,
+            ui.id().with("drx_egress_rotate"),
+            if info.rotating { Sense::hover() } else { Sense::click() },
+        );
+        let p = ui.painter().clone();
+        let tone_col = match info.tone {
+            "protected" => success(),
+            "armed" => accent(),
+            "rotating" => warning(),
+            _ => text_faint(),
+        };
+        let fill = card();
+        let group_hover = main_resp.hovered()
+            || rot_resp.hovered()
+            || eye_resp.as_ref().is_some_and(|r| r.hovered());
+        let base_border = match info.tone {
+            "protected" => mix(border(), success(), 0.38),
+            "rotating" => mix(border(), warning(), 0.55),
+            _ => border(),
+        };
+        let border_col = if matches!(info.tone, "protected" | "rotating") {
+            base_border
+        } else if group_hover {
+            border_strong()
+        } else {
+            base_border
+        };
+        p.rect_filled(rect, 8.0, fill);
+        p.rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0, border_col),
+            egui::StrokeKind::Inside,
+        );
+        let hover_bg = if is_light() {
+            mix(fill, text_strong(), 0.05)
+        } else {
+            mix(fill, Color32::WHITE, 0.045)
+        };
+        if main_resp.hovered() {
+            p.with_clip_rect(main_rect.shrink(1.0))
+                .rect_filled(rect.shrink(1.0), 7.0, hover_bg);
+        }
+        if rot_resp.hovered() && !info.rotating {
+            p.with_clip_rect(rot_rect.shrink(1.0))
+                .rect_filled(rect.shrink(1.0), 7.0, hover_bg);
+        }
+        if let (Some(er), Some(resp)) = (eye_rect, eye_resp.as_ref()) {
+            if resp.hovered() {
+                p.with_clip_rect(er.shrink(1.0))
+                    .rect_filled(rect.shrink(1.0), 7.0, hover_bg);
+            }
+            let left = er.left();
+            p.line_segment(
+                [
+                    egui::pos2(left, rect.top() + 1.0),
+                    egui::pos2(left, rect.bottom() - 1.0),
+                ],
+                Stroke::new(1.0, border()),
+            );
+        }
+        p.line_segment(
+            [
+                egui::pos2(rot_rect.left(), rect.top() + 1.0),
+                egui::pos2(rot_rect.left(), rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.0, border()),
+        );
+        let cy = rect.center().y;
+        // Status dot (+ subtle halo for active states).
+        let dot = egui::pos2(rect.left() + 13.5, cy);
+        p.circle_filled(dot, 3.5, tone_col);
+        if info.tone == "protected" || info.tone == "armed" {
+            p.circle_stroke(dot, 5.5, Stroke::new(1.6, mix(fill, tone_col, 0.22)));
+        }
+        let label_col = if main_resp.hovered() { text_strong() } else { text_muted() };
+        let label_g = p.layout_no_wrap(info.label.clone(), font_semibold(11.5), label_col);
+        p.galley(
+            egui::pos2(rect.left() + 23.0, cy - label_g.size().y * 0.5),
+            label_g.clone(),
+            label_col,
+        );
+        if show_meta {
+            let sep_x = rect.left() + 23.0 + label_g.size().x + 6.0;
+            p.line_segment(
+                [egui::pos2(sep_x, cy - 6.0), egui::pos2(sep_x, cy + 6.0)],
+                Stroke::new(1.0, border()),
+            );
+            let meta_g = p.layout_no_wrap(
+                info.meta.clone(),
+                FontId::new(10.5, FontFamily::Monospace),
+                text_faint(),
+            );
+            p.galley(
+                egui::pos2(sep_x + 7.0, cy - meta_g.size().y * 0.5),
+                meta_g,
+                text_faint(),
+            );
+        }
+        if let (Some(er), Some(resp)) = (eye_rect, eye_resp.as_ref()) {
+            let col = if resp.hovered() { text_strong() } else { text_muted() };
+            paint_icon(
+                &p,
+                er.center(),
+                if self.egress_reveal { Icon::EyeOff } else { Icon::Eye },
+                col,
+            );
+        }
+        let rot_col = if info.rotating {
+            mix(card(), text_muted(), 0.55)
+        } else if rot_resp.hovered() {
+            text_strong()
+        } else {
+            text_muted()
+        };
+        if info.rotating {
+            ui.ctx().request_repaint_after(Duration::from_millis(40));
+            let a0 = ui.input(|i| i.time) as f32 * 4.2;
+            let pts = arc_points(rot_rect.center(), 5.0, a0, a0 + 4.4, 20);
+            p.add(egui::Shape::line(pts, Stroke::new(1.6, rot_col)));
+        } else {
+            paint_icon(&p, rot_rect.center(), Icon::Refresh, rot_col);
+        }
+
+        let main_resp = main_resp
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Network Shield & Auto Usage Reset");
+        let eye_resp = eye_resp.map(|r| {
+            r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(
+                if self.egress_reveal {
+                    "Hide IP address"
+                } else {
+                    "Reveal IP address"
+                },
+            )
+        });
+        let rot_resp = if info.rotating {
+            rot_resp.on_hover_text("Switching IP…")
+        } else {
+            rot_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Reset usage / Switch IP now")
+        };
+        if eye_resp.as_ref().is_some_and(|r| r.clicked()) {
+            return Some(EgressAction::ToggleReveal);
+        }
+        if rot_resp.clicked() && !info.rotating {
+            return Some(EgressAction::Rotate);
+        }
+        if main_resp.clicked() {
+            return Some(EgressAction::Open);
+        }
+        None
+    }
+
     fn render_composer(&mut self, ui: &mut egui::Ui) {
         let full_w = ui.available_width();
         let landing = self.turns.is_empty() && !self.busy;
-        let col_w = (full_w - 48.0).clamp(220.0, if landing { 680. } else { 760. });
+        let col_w = (full_w - 48.0).clamp(220.0, if landing { 720. } else { 760. });
         let x_off = ((full_w - col_w) * 0.5).max(0.0);
         let te_id = egui::Id::new("drx_composer_input").with(&self.current_sid);
         let focused = ui.memory(|m| m.has_focus(te_id));
@@ -5540,6 +6457,9 @@ impl App {
         let mut variant_clicked = false;
         let mut prompts = false;
         let mut variant_rect = egui::Rect::NOTHING;
+        let mut auto_jb_toggle_clicked = false;
+        let mut auto_jb_edit_clicked = false;
+        let mut egress_action: Option<EgressAction> = None;
         let can_send = (!self.input.trim().is_empty() || !self.attachments.is_empty()) && !self.busy;
 
         ui.horizontal(|ui| {
@@ -5679,6 +6599,50 @@ impl App {
                             self.focus_composer = false;
                         }
                         ui.add_space(if landing { 20.0 } else { 12.0 });
+                        let row_w = (col_w - 34.0).max(180.0);
+                        let egress_info =
+                            egress_pill_info(&self.egress_json, self.egress_reveal, self.egress_rotating);
+                        let auto_w = auto_jb_pill_width(ui);
+                        let (egress_full_w, egress_compact_w) =
+                            egress_pill_widths(ui, &egress_info);
+                        let variant_label = cur_variant
+                            .as_deref()
+                            .map(capitalize)
+                            .unwrap_or_else(|| "Стандарт".to_string());
+                        let variant_w = if variants.len() > 1 {
+                            variant_selector_width(ui, &variant_label)
+                        } else {
+                            0.0
+                        };
+                        let variant_slot = if variants.len() > 1 {
+                            2.0 + variant_w
+                        } else {
+                            0.0
+                        };
+                        let model_name_w = self
+                            .selected_model()
+                            .map(|m| {
+                                measure_ui_text(
+                                    ui,
+                                    &m.name,
+                                    FontId::new(13.0, FontFamily::Proportional),
+                                )
+                            })
+                            .unwrap_or(0.0);
+                        let model_slot_total = 30.0 + 38.0;
+                        let tail = variant_slot + 2.0 + auto_w + 2.0 + 2.0 + 32.0;
+                        let room_full = row_w
+                            - model_slot_total
+                            - tail
+                            - egress_full_w;
+                        let show_egress_meta = room_full >= model_name_w.min(240.0);
+                        let egress_w = if show_egress_meta {
+                            egress_full_w
+                        } else {
+                            egress_compact_w
+                        };
+                        let reserved_after =
+                            variant_slot + 2.0 + auto_w + 2.0 + egress_w + 2.0 + 32.0;
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
                             if icon_button(ui, Icon::Library, text_muted(), 28., hover_overlay())
@@ -5687,7 +6651,12 @@ impl App {
                             {
                                 prompts = true;
                             }
-                            let m_resp = model_selector_widget(ui, self.selected_model(), self.model_menu_open);
+                            let m_resp = model_selector_widget(
+                                ui,
+                                self.selected_model(),
+                                self.model_menu_open,
+                                reserved_after,
+                            );
 
                             if m_resp.clicked() {
                                 model_clicked = true;
@@ -5703,6 +6672,18 @@ impl App {
                                 if v_resp.clicked() && variants.len() > 1 {
                                     variant_clicked = true;
                                 }
+                            }
+                            let (ajb_main, ajb_edit) = self.auto_jb_pill_widget(ui);
+                            if ajb_main {
+                                auto_jb_toggle_clicked = true;
+                            }
+                            if ajb_edit {
+                                auto_jb_edit_clicked = true;
+                            }
+                            if let Some(act) =
+                                self.egress_pill_widget(ui, &egress_info, show_egress_meta)
+                            {
+                                egress_action = Some(act);
                             }
                             // Send / Stop (right aligned)
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -5767,6 +6748,37 @@ impl App {
                 ui.add_space(12.0);
             });
         });
+
+        if auto_jb_toggle_clicked && self.auto_jb_ready && !self.auto_jb_busy {
+            let next = !self.auto_jb_enabled;
+            self.auto_jb_busy = true;
+            self.send(Cmd::AutoJbSetEnabled(next));
+            self.play_sfx(crate::sound::Sfx::Toggle);
+        }
+        if auto_jb_edit_clicked && self.auto_jb_ready && !self.auto_jb_modal_open {
+            self.open_auto_jb_modal();
+        }
+        if let Some(act) = egress_action {
+            match act {
+                EgressAction::Open => {
+                    self.warp_open = true;
+                    self.play_sfx(crate::sound::Sfx::Open);
+                    self.send(Cmd::RefreshWarp);
+                }
+                EgressAction::ToggleReveal => {
+                    self.egress_reveal = !self.egress_reveal;
+                    self.play_sfx(crate::sound::Sfx::Click);
+                }
+                EgressAction::Rotate => {
+                    if !self.egress_rotating && !egress_pill_info(&self.egress_json, false, false).rotating
+                    {
+                        self.egress_rotating = true;
+                        self.send(Cmd::EgressRotate);
+                        self.play_sfx(crate::sound::Sfx::Click);
+                    }
+                }
+            }
+        }
 
         // ---------- Dropdown menus (dark, rounded) ----------
         let ctx = ui.ctx().clone();
@@ -6218,6 +7230,751 @@ fn provider_field(
     }
     (resp, fr)
 }
+
+    /// Pick an entry from the "Instruction set" dropdown inside the Auto JB
+    /// dialog: presets are saved to the engine, the default entry resets the
+    /// instruction set; the synthetic "custom" entry is a no-op.
+    fn auto_jb_choose_selection(&mut self, sel: &str) {
+        if self.auto_jb_saving || self.auto_jb_loading {
+            return;
+        }
+        self.auto_jb_confirm_delete_prompt = false;
+        self.auto_jb_confirm_delete_preset = false;
+        self.auto_jb_preset_menu_open = false;
+        if sel == "custom" {
+            return;
+        }
+        if sel == "default" {
+            self.auto_jb_reset();
+            return;
+        }
+        let Some(preset) = self.auto_jb_presets.iter().find(|p| p.id == sel).cloned() else {
+            return;
+        };
+        self.auto_jb_pending_select = Some(sel.to_string());
+        self.auto_jb_close_after_save = false;
+        self.auto_jb_saving = true;
+        self.auto_jb_error = None;
+        self.send(Cmd::AutoJbSaveContent {
+            content: Some(preset.content),
+        });
+    }
+
+    fn auto_jb_delete_selected_preset(&mut self) {
+        let sel = self.auto_jb_selected.clone();
+        if sel == "default" || sel == "custom" {
+            return;
+        }
+        self.auto_jb_presets.retain(|p| p.id != sel);
+        save_auto_jb_presets(&self.auto_jb_presets);
+        self.auto_jb_selected = "custom".to_string();
+        self.auto_jb_confirm_delete_preset = false;
+    }
+
+    /// "Auto JB instructions" dialog: 1:1 with the old olliEcode modal
+    /// (instruction set picker, presets, preset name row, monospace editor,
+    /// character counter, error banner and footer actions).
+    fn render_auto_jb_modal(&mut self, ctx: &egui::Context) {
+        enum Act {
+            Choose(String),
+            SavePreset,
+            Reset,
+            Save { close_after: bool },
+            DeletePreset,
+        }
+        let e = ease_out_cubic(self.auto_jb_modal_anim);
+        let screen = ctx.content_rect();
+        let w = (screen.width() * 0.92).min(820.0).max(360.0);
+        let h = (screen.height() * 0.86).min(640.0).max(380.0);
+        let mut close = false;
+        let mut action: Option<Act> = None;
+        let mut select_rect = egui::Rect::NOTHING;
+        let mut backdrop_clicked = false;
+        let mut backdrop_menu_open = false;
+
+        egui::Area::new(egui::Id::new("drx_autojb_backdrop"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    0,
+                    Color32::from_black_alpha(
+                        (if is_light() { 72. } else { 116. } * e) as u8,
+                    ),
+                );
+                if resp.clicked() {
+                    backdrop_clicked = true;
+                    backdrop_menu_open = self.auto_jb_preset_menu_open;
+                }
+            });
+
+        egui::Area::new(egui::Id::new("drx_autojb_modal"))
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, [0.0, (1.0 - e) * 14.0])
+            .show(ctx, |ui| {
+                ui.set_opacity(e);
+                egui::Frame::NONE
+                    .fill(bg())
+                    .stroke(Stroke::new(1.0, border()))
+                    .corner_radius(16)
+                    .shadow(popover_shadow())
+                    .inner_margin(egui::Margin::same(0))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                        let (full, _) = ui.allocate_exact_size(egui::vec2(w, h), Sense::hover());
+                        let p = ui.painter().clone();
+                        let header_h = 88.0_f32;
+                        let footer_h = 68.0_f32;
+                        let header = egui::Rect::from_min_size(full.min, egui::vec2(w, header_h));
+                        let footer = egui::Rect::from_min_max(
+                            egui::pos2(full.left(), full.bottom() - footer_h),
+                            full.max,
+                        );
+                        let body = egui::Rect::from_min_max(
+                            egui::pos2(full.left(), header.bottom()),
+                            egui::pos2(full.right(), footer.top()),
+                        );
+
+                        // ---- Header: title + description + close button
+                        p.text(
+                            egui::pos2(header.left() + 22.0, header.top() + 19.0),
+                            Align2::LEFT_TOP,
+                            "Auto JB instructions",
+                            font_semibold(18.0),
+                            text_strong(),
+                        );
+                        let desc_w = (w - 96.0).max(120.0);
+                        let desc = p.layout(
+                            "These instructions replace the workspace AGENTS.md for every model request while Auto JB is on."
+                                .to_string(),
+                            FontId::new(12.3, FontFamily::Proportional),
+                            text_muted(),
+                            desc_w,
+                        );
+                        p.galley(
+                            egui::pos2(header.left() + 22.0, header.top() + 47.0),
+                            desc,
+                            text_muted(),
+                        );
+                        let xr = egui::Rect::from_min_size(
+                            egui::pos2(header.right() - 22.0 - 30.0, header.top() + 15.0),
+                            egui::vec2(30.0, 30.0),
+                        );
+                        let xresp = ui.interact(
+                            xr,
+                            ui.id().with("drx_autojb_close"),
+                            if self.auto_jb_saving { Sense::hover() } else { Sense::click() },
+                        );
+                        if xresp.hovered() && !self.auto_jb_saving {
+                            p.rect_filled(xr, 8.0, hover_overlay());
+                        }
+                        paint_icon(
+                            &p,
+                            xr.center(),
+                            Icon::Close,
+                            if self.auto_jb_saving {
+                                text_faint()
+                            } else if xresp.hovered() {
+                                text_strong()
+                            } else {
+                                text_muted()
+                            },
+                        );
+                        if xresp.clicked() && !self.auto_jb_saving {
+                            close = true;
+                        }
+                        p.line_segment(
+                            [
+                                egui::pos2(full.left(), header.bottom()),
+                                egui::pos2(full.right(), header.bottom()),
+                            ],
+                            Stroke::new(1.0, border()),
+                        );
+                        let line_y = footer.top();
+                        p.line_segment(
+                            [egui::pos2(full.left(), line_y), egui::pos2(full.right(), line_y)],
+                            Stroke::new(1.0, border()),
+                        );
+
+                        // ---- Body
+                        let body_inner = body.shrink2(egui::vec2(20.0, 14.0));
+                        let inner_w = body_inner.width();
+                        let disabled = self.auto_jb_saving || self.auto_jb_loading;
+                        let mut cur_y = body_inner.top();
+
+                        if let Some(err) = self.auto_jb_error.clone() {
+                            let msg = "Could not update the Auto JB instructions.";
+                            let danger_col = danger();
+                            let msg_g = p.layout_no_wrap(
+                                msg.to_string(),
+                                font_semibold(12.0),
+                                danger_col,
+                            );
+                            let detail_g = p.layout(
+                                err,
+                                FontId::new(12.0, FontFamily::Proportional),
+                                danger_col,
+                                (inner_w - 28.0).max(80.0),
+                            );
+                            let bh = 10.0 + msg_g.size().y + 3.0 + detail_g.size().y + 10.0;
+                            let br = egui::Rect::from_min_size(
+                                egui::pos2(body_inner.left(), cur_y),
+                                egui::vec2(inner_w, bh),
+                            );
+                            p.rect_filled(br, 7.0, alpha(danger_col, if is_light() { 22 } else { 26 }));
+                            p.rect_stroke(
+                                br,
+                                7.0,
+                                Stroke::new(1.0, alpha(danger_col, 80)),
+                                egui::StrokeKind::Inside,
+                            );
+                            p.galley(
+                                egui::pos2(br.left() + 12.0, br.top() + 10.0),
+                                msg_g.clone(),
+                                danger_col,
+                            );
+                            p.galley(
+                                egui::pos2(
+                                    br.left() + 12.0,
+                                    br.top() + 10.0 + msg_g.size().y + 3.0,
+                                ),
+                                detail_g,
+                                danger_col,
+                            );
+                            cur_y += bh + 10.0;
+                        }
+
+                        // ---- Row 1: Instruction set label + select + preset actions
+                        let row1_y = cur_y;
+                        let has_selected_preset = self.auto_jb_selected != "default"
+                            && self.auto_jb_selected != "custom"
+                            && self
+                                .auto_jb_presets
+                                .iter()
+                                .any(|p| p.id == self.auto_jb_selected);
+                        let delete_label = if self.auto_jb_confirm_delete_preset {
+                            "Confirm delete preset"
+                        } else {
+                            "Delete preset"
+                        };
+                        let btn_save_preset = "Save as preset";
+                        let btn_clear = "Clear";
+                        let bw1 = modal_button_width(ui, btn_save_preset);
+                        let bw2 = modal_button_width(ui, btn_clear);
+                        let bw3 = modal_button_width(ui, delete_label);
+                        let gap = 8.0;
+                        let right_w = bw1 + gap + bw2 + gap + bw3;
+                        let show_label = inner_w >= 660.0;
+                        let label = "Instruction set";
+                        let label_w = if show_label {
+                            measure_ui_text(ui, label, font_semibold(11.5))
+                        } else {
+                            0.0
+                        };
+                        let select_x = if show_label {
+                            body_inner.left() + label_w + 10.0
+                        } else {
+                            body_inner.left()
+                        };
+                        let btn_x0 = body_inner.right() - right_w;
+                        let select_w = (btn_x0 - 8.0 - select_x).max(80.0);
+                        if show_label {
+                            p.text(
+                                egui::pos2(body_inner.left(), row1_y + 16.0),
+                                Align2::LEFT_CENTER,
+                                label,
+                                font_semibold(11.5),
+                                text_muted(),
+                            );
+                        }
+                        select_rect = egui::Rect::from_min_size(
+                            egui::pos2(select_x, row1_y),
+                            egui::vec2(select_w, 32.0),
+                        );
+                        let sel_label = if self.auto_jb_selected == "default" {
+                            "Empty (default)".to_string()
+                        } else if self.auto_jb_selected == "custom" {
+                            "Unsaved edits".to_string()
+                        } else {
+                            self.auto_jb_presets
+                                .iter()
+                                .find(|p| p.id == self.auto_jb_selected)
+                                .map(|p| p.name.clone())
+                                .unwrap_or_else(|| "Unsaved edits".to_string())
+                        };
+                        let sel_resp = ui.interact(
+                            select_rect,
+                            ui.id().with("drx_autojb_select"),
+                            if disabled { Sense::hover() } else { Sense::click() },
+                        );
+                        let sel_hover = sel_resp.hovered() && !disabled;
+                        p.rect_filled(
+                            select_rect,
+                            7.0,
+                            if sel_hover { mix(card(), accent(), 0.06) } else { card() },
+                        );
+                        p.rect_stroke(
+                            select_rect,
+                            7.0,
+                            Stroke::new(
+                                1.0,
+                                if self.auto_jb_preset_menu_open {
+                                    mix(border(), accent(), 0.7)
+                                } else if sel_hover {
+                                    mix(border(), accent(), 0.4)
+                                } else {
+                                    border_strong()
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        let sel_text_col = if disabled { text_faint() } else { text_strong() };
+                        p.text(
+                            egui::pos2(select_rect.left() + 10.0, select_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            sel_label,
+                            FontId::new(12.3, FontFamily::Proportional),
+                            sel_text_col,
+                        );
+                        paint_caret(
+                            &p,
+                            egui::pos2(select_rect.right() - 13.0, select_rect.center().y),
+                            if disabled { text_faint() } else { text_muted() },
+                        );
+                        if sel_resp.clicked() && !disabled {
+                            self.auto_jb_preset_menu_open = !self.auto_jb_preset_menu_open;
+                            self.auto_jb_confirm_delete_prompt = false;
+                            self.auto_jb_confirm_delete_preset = false;
+                        }
+
+                        let b1 = egui::Rect::from_min_size(
+                            egui::pos2(btn_x0, row1_y + 1.0),
+                            egui::vec2(bw1, 30.0),
+                        );
+                        let b2 = egui::Rect::from_min_size(
+                            egui::pos2(b1.right() + gap, b1.top()),
+                            egui::vec2(bw2, 30.0),
+                        );
+                        let b3 = egui::Rect::from_min_size(
+                            egui::pos2(b2.right() + gap, b1.top()),
+                            egui::vec2(bw3, 30.0),
+                        );
+                        if modal_button_at(ui, b1, btn_save_preset, false, !disabled, false) {
+                            if self.auto_jb_selected != "default" && self.auto_jb_selected != "custom" {
+                                if let Some(preset) =
+                                    self.auto_jb_presets.iter().find(|p| p.id == self.auto_jb_selected)
+                                {
+                                    self.auto_jb_preset_name = preset.name.clone();
+                                }
+                            } else {
+                                self.auto_jb_preset_name.clear();
+                            }
+                            self.auto_jb_preset_name_open = !self.auto_jb_preset_name_open;
+                            self.auto_jb_focus_preset_name = self.auto_jb_preset_name_open;
+                            self.auto_jb_preset_menu_open = false;
+                            self.auto_jb_confirm_delete_prompt = false;
+                            self.auto_jb_confirm_delete_preset = false;
+                        }
+                        if modal_button_at(
+                            ui,
+                            b2,
+                            btn_clear,
+                            false,
+                            !disabled && !self.auto_jb_content.is_empty(),
+                            false,
+                        ) {
+                            // Local clear only: the next Save sends the empty
+                            // content (and shows the engine validation error).
+                            self.auto_jb_content.clear();
+                            if self.auto_jb_selected != "custom" {
+                                self.auto_jb_selected = "custom".to_string();
+                            }
+                            self.auto_jb_preset_menu_open = false;
+                            self.auto_jb_confirm_delete_prompt = false;
+                            self.auto_jb_confirm_delete_preset = false;
+                        }
+                        if modal_button_at(
+                            ui,
+                            b3,
+                            delete_label,
+                            false,
+                            !disabled && has_selected_preset,
+                            self.auto_jb_confirm_delete_preset,
+                        ) {
+                            if self.auto_jb_confirm_delete_preset {
+                                action = Some(Act::DeletePreset);
+                            } else {
+                                self.auto_jb_confirm_delete_preset = true;
+                                self.auto_jb_confirm_delete_prompt = false;
+                            }
+                        }
+                        cur_y += 32.0 + 10.0;
+
+                        // ---- Row 2: preset name input (when "Save as preset" toggled)
+                        if self.auto_jb_preset_name_open {
+                            let save_w = modal_button_width(ui, "Save");
+                            let cancel_w = modal_button_width(ui, "Cancel");
+                            let row2_h = 32.0;
+                            let input_x = if show_label {
+                                body_inner.left() + label_w + 10.0
+                            } else {
+                                body_inner.left()
+                            };
+                            let input_w = (inner_w - (input_x - body_inner.left()) - save_w - cancel_w - 16.0)
+                                .max(120.0);
+                            let input_rect = egui::Rect::from_min_size(
+                                egui::pos2(input_x, cur_y),
+                                egui::vec2(input_w, row2_h),
+                            );
+                            let name_id = egui::Id::new("drx_autojb_preset_name");
+                            let focused = ui.memory(|m| m.has_focus(name_id));
+                            p.rect_filled(input_rect, 7.0, card());
+                            p.rect_stroke(
+                                input_rect,
+                                7.0,
+                                Stroke::new(
+                                    1.0,
+                                    if focused {
+                                        mix(border(), accent(), 0.8)
+                                    } else {
+                                        border_strong()
+                                    },
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+                            let te = egui::TextEdit::singleline(&mut self.auto_jb_preset_name)
+                                .id(name_id)
+                                .frame(egui::Frame::NONE)
+                                .hint_text(
+                                    RichText::new("Preset name")
+                                        .size(12.0)
+                                        .color(text_faint()),
+                                )
+                                .font(FontId::new(12.3, FontFamily::Proportional))
+                                .text_color(text_strong())
+                                .margin(egui::Margin::same(0))
+                                .vertical_align(egui::Align::Center)
+                                .char_limit(80)
+                                .desired_width(input_rect.width() - 20.0);
+                            let inner = egui::Rect::from_min_max(
+                                egui::pos2(input_rect.left() + 10.0, input_rect.top()),
+                                egui::pos2(input_rect.right() - 10.0, input_rect.bottom()),
+                            );
+                            let name_resp = ui.put(inner, te);
+                            if self.auto_jb_focus_preset_name {
+                                name_resp.request_focus();
+                                self.auto_jb_focus_preset_name = false;
+                            }
+                            let name_enter = name_resp.lost_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if name_resp.has_focus()
+                                && ui.input_mut(|i| {
+                                    i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+                                })
+                            {
+                                self.auto_jb_preset_name_open = false;
+                                self.auto_jb_preset_name.clear();
+                                self.auto_jb_confirm_delete_prompt = false;
+                                self.auto_jb_confirm_delete_preset = false;
+                            }
+                            let sb = egui::Rect::from_min_size(
+                                egui::pos2(input_rect.right() + 8.0, cur_y + 1.0),
+                                egui::vec2(save_w, 30.0),
+                            );
+                            let cb = egui::Rect::from_min_size(
+                                egui::pos2(sb.right() + 8.0, sb.top()),
+                                egui::vec2(cancel_w, 30.0),
+                            );
+                            let can_save = !disabled && !self.auto_jb_preset_name.trim().is_empty();
+                            let save_clicked = modal_button_at(ui, sb, "Save", true, can_save, false);
+                            let cancel_clicked = modal_button_at(ui, cb, "Cancel", false, !disabled, false);
+                            if (name_enter && can_save) || save_clicked {
+                                action = Some(Act::SavePreset);
+                            } else if cancel_clicked {
+                                self.auto_jb_preset_name_open = false;
+                                self.auto_jb_preset_name.clear();
+                                self.auto_jb_focus_preset_name = false;
+                                self.auto_jb_confirm_delete_prompt = false;
+                                self.auto_jb_confirm_delete_preset = false;
+                            }
+                            cur_y += row2_h + 10.0;
+                        }
+
+                        // ---- Textarea + counter row
+                        let meta_h = 24.0;
+                        let editor_h = (body_inner.bottom() - cur_y - meta_h).max(90.0);
+                        let editor_rect = egui::Rect::from_min_size(
+                            egui::pos2(body_inner.left(), cur_y),
+                            egui::vec2(inner_w, editor_h),
+                        );
+                        let editor_id = egui::Id::new("drx_autojb_textarea");
+                        let editor_focused = ui.memory(|m| m.has_focus(editor_id));
+                        let editor_bg = if disabled {
+                            mix(card(), bg(), 0.35)
+                        } else {
+                            card()
+                        };
+                        p.rect_filled(editor_rect, 8.0, editor_bg);
+                        p.rect_stroke(
+                            editor_rect,
+                            8.0,
+                            Stroke::new(
+                                1.0,
+                                if editor_focused {
+                                    mix(border(), accent(), 0.8)
+                                } else {
+                                    border_strong()
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        let text_col = if disabled { text_muted() } else { text_strong() };
+                        let mut editor_changed = false;
+                        let editor_inner = editor_rect.shrink(1.0);
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(editor_inner)
+                                .layout(Layout::top_down(Align::Min)),
+                            |ui| {
+                                ui.set_clip_rect(editor_inner.intersect(ui.clip_rect()));
+                                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt("drx_autojb_editor_scroll")
+                                    .max_height(editor_inner.height())
+                                    .auto_shrink([false, false])
+                                    .show(ui, |ui| {
+                                        let te = egui::TextEdit::multiline(&mut self.auto_jb_content)
+                                            .id(editor_id)
+                                            .frame(egui::Frame::NONE)
+                                            .font(FontId::new(12.0, FontFamily::Monospace))
+                                            .text_color(text_col)
+                                            .hint_text(
+                                                RichText::new(
+                                                    "Paste the instruction set Auto JB should use.",
+                                                )
+                                                .size(12.0)
+                                                .color(text_faint()),
+                                            )
+                                            .margin(egui::Margin::same(10))
+                                            .desired_width(ui.available_width())
+                                            .desired_rows(18)
+                                            .lock_focus(true)
+                                            .interactive(!disabled);
+                                        let resp = ui.add(te);
+                                        editor_changed = resp.changed();
+                                    });
+                            },
+                        );
+                        if editor_changed && self.auto_jb_selected != "custom" {
+                            self.auto_jb_selected = "custom".to_string();
+                            self.auto_jb_confirm_delete_preset = false;
+                        }
+                        let count = utf16_len(&self.auto_jb_content);
+                        let too_large = count > self.auto_jb_max;
+                        let meta_y = editor_rect.bottom() + 8.0;
+                        let kind = if self.auto_jb_custom {
+                            "Custom"
+                        } else {
+                            "Empty (default)"
+                        };
+                        p.text(
+                            egui::pos2(body_inner.left(), meta_y),
+                            Align2::LEFT_TOP,
+                            format!("{kind} · {count} characters"),
+                            FontId::new(11.0, FontFamily::Proportional),
+                            text_muted(),
+                        );
+                        if too_large {
+                            p.text(
+                                egui::pos2(body_inner.right(), meta_y),
+                                Align2::RIGHT_TOP,
+                                format!("Keep the instructions under {} characters.", self.auto_jb_max),
+                                FontId::new(11.0, FontFamily::Proportional),
+                                danger(),
+                            );
+                        }
+
+                        // ---- Footer buttons
+                        let fy = footer.top() + (footer_h - 30.0) * 0.5;
+                        let save_label = if self.auto_jb_saving { "Saving..." } else { "Save" };
+                        let sw = modal_button_width(ui, save_label);
+                        let cw = modal_button_width(ui, "Cancel");
+                        let save_rect = egui::Rect::from_min_size(
+                            egui::pos2(footer.right() - 20.0 - sw, fy),
+                            egui::vec2(sw, 30.0),
+                        );
+                        let cancel_rect = egui::Rect::from_min_size(
+                            egui::pos2(save_rect.left() - 8.0 - cw, fy),
+                            egui::vec2(cw, 30.0),
+                        );
+                        let show_delete_prompt = self.auto_jb_custom || has_selected_preset;
+                        let mut left_x = footer.left() + 20.0;
+                        if show_delete_prompt {
+                            let dl = if self.auto_jb_confirm_delete_prompt {
+                                "Confirm delete"
+                            } else {
+                                "Delete prompt"
+                            };
+                            let dw = modal_button_width(ui, dl);
+                            let dr = egui::Rect::from_min_size(
+                                egui::pos2(left_x, fy),
+                                egui::vec2(dw, 30.0),
+                            );
+                            if modal_button_at(
+                                ui,
+                                dr,
+                                dl,
+                                false,
+                                !disabled,
+                                self.auto_jb_confirm_delete_prompt,
+                            ) {
+                                if self.auto_jb_confirm_delete_prompt {
+                                    self.auto_jb_confirm_delete_prompt = false;
+                                    action = Some(Act::Reset);
+                                } else {
+                                    self.auto_jb_confirm_delete_prompt = true;
+                                    self.auto_jb_confirm_delete_preset = false;
+                                }
+                            }
+                            left_x += dw + 8.0;
+                        }
+                        let rw = modal_button_width(ui, "Clear to empty");
+                        let rr = egui::Rect::from_min_size(
+                            egui::pos2(left_x, fy),
+                            egui::vec2(rw, 30.0),
+                        );
+                        if modal_button_at(ui, rr, "Clear to empty", false, !disabled, false) {
+                            action = Some(Act::Reset);
+                        }
+                        if modal_button_at(ui, cancel_rect, "Cancel", false, !self.auto_jb_saving, false) {
+                            close = true;
+                        }
+                        let save_enabled =
+                            !self.auto_jb_saving && !self.auto_jb_loading && !too_large;
+                        if modal_button_at(ui, save_rect, save_label, true, save_enabled, false) {
+                            action = Some(Act::Save { close_after: true });
+                        }
+                    });
+            });
+
+        // ---- Dropdown popup for the instruction set picker
+        if self.auto_jb_preset_menu_open && select_rect.is_positive() {
+            let mut options: Vec<(String, String)> = Vec::new();
+            options.push(("default".to_string(), "Empty (default)".to_string()));
+            for preset in &self.auto_jb_presets {
+                options.push((preset.id.clone(), preset.name.clone()));
+            }
+            if self.auto_jb_selected == "custom" {
+                options.push(("custom".to_string(), "Unsaved edits".to_string()));
+            }
+            let menu_w = select_rect.width().max(160.0);
+            let mut chosen: Option<String> = None;
+            let resp = egui::Area::new(egui::Id::new("drx_autojb_select_menu"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(egui::pos2(select_rect.left(), select_rect.bottom() + 4.0))
+                .show(ctx, |ui| {
+                    egui::Frame::NONE
+                        .fill(card())
+                        .stroke(Stroke::new(1.0, border_strong()))
+                        .corner_radius(9)
+                        .shadow(popover_shadow())
+                        .inner_margin(egui::Margin::same(4))
+                        .show(ui, |ui| {
+                            ui.set_width(menu_w - 8.0);
+                            ui.spacing_mut().item_spacing = egui::vec2(0.0, 1.0);
+                            egui::ScrollArea::vertical()
+                                .max_height(236.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for (id, label) in options.iter() {
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            egui::vec2(menu_w - 8.0, 30.0),
+                                            Sense::click(),
+                                        );
+                                        let selected = *id == self.auto_jb_selected;
+                                        let hov = resp.hovered();
+                                        if selected {
+                                            ui.painter().rect_filled(
+                                                r,
+                                                6.0,
+                                                mix(card(), accent(), 0.16),
+                                            );
+                                        } else if hov {
+                                            ui.painter().rect_filled(r, 6.0, hover_overlay());
+                                        }
+                                        ui.painter().text(
+                                            egui::pos2(r.left() + 10.0, r.center().y),
+                                            Align2::LEFT_CENTER,
+                                            label,
+                                            FontId::new(12.3, FontFamily::Proportional),
+                                            if selected {
+                                                text_strong()
+                                            } else {
+                                                text_muted()
+                                            },
+                                        );
+                                        if selected {
+                                            ui.painter().circle_filled(
+                                                egui::pos2(r.right() - 11.0, r.center().y),
+                                                3.2,
+                                                accent(),
+                                            );
+                                        }
+                                        if resp
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .clicked()
+                                        {
+                                            chosen = Some(id.clone());
+                                        }
+                                    }
+                                });
+                        });
+                });
+            let popup_rect = resp.response.rect;
+            if let Some(id) = chosen {
+                action = Some(Act::Choose(id));
+            } else {
+                let pointer = ctx.input(|i| i.pointer.interact_pos());
+                let clicked = ctx.input(|i| i.pointer.any_click());
+                if clicked
+                    && pointer.is_some_and(|p| {
+                        !popup_rect.contains(p) && !select_rect.contains(p)
+                    })
+                {
+                    self.auto_jb_preset_menu_open = false;
+                }
+            }
+        }
+
+        // ---- Keyboard: Escape closes the dropdown / preset-name row first,
+        // then the dialog itself (unless a save is in flight).
+        if self.auto_jb_preset_menu_open
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.auto_jb_preset_menu_open = false;
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !self.auto_jb_saving {
+            close = true;
+        }
+
+        // ---- Apply deferred actions
+        if let Some(act) = action {
+            match act {
+                Act::Choose(id) => self.auto_jb_choose_selection(&id),
+                Act::SavePreset => self.auto_jb_save_preset(),
+                Act::Reset => self.auto_jb_reset(),
+                Act::Save { close_after } => self.auto_jb_save_editor(close_after),
+                Act::DeletePreset => self.auto_jb_delete_selected_preset(),
+            }
+        } else if (close || backdrop_clicked) && !self.auto_jb_saving {
+            // A click on the backdrop only dismisses an open instruction-set
+            // menu first; the next backdrop click closes the dialog.
+            if !(backdrop_clicked && !close && backdrop_menu_open) {
+                self.close_auto_jb_modal();
+            }
+        }
+    }
 
     /// "Подключить провайдера": Base URL + API key + model list → opencode.json.
     fn render_provider_modal(&mut self, ctx: &egui::Context) {
@@ -10000,6 +11757,84 @@ fn soft_button(ui: &mut egui::Ui, label: &str, primary: bool, enabled: bool) -> 
     resp.clicked()
 }
 
+fn modal_button_width(ui: &egui::Ui, label: &str) -> f32 {
+    (measure_ui_text(ui, label, font_semibold(11.5)) + 24.0).max(46.0)
+}
+
+fn modal_button_at(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    label: &str,
+    primary: bool,
+    enabled: bool,
+    danger_style: bool,
+) -> bool {
+    let resp = ui
+        .interact(
+            rect,
+            ui.id().with((
+                "drx_modal_btn",
+                label,
+                rect.min.x.round() as i32,
+                rect.min.y.round() as i32,
+            )),
+            if enabled { Sense::click() } else { Sense::hover() },
+        );
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    let hov = resp.hovered() && enabled;
+    let danger_col = danger();
+    let (fill, txt, stroke) = if !enabled {
+        (mix(card(), bg(), 0.4), text_faint(), border())
+    } else if primary {
+        (
+            if hov { accent_hover() } else { accent() },
+            on_accent(),
+            accent(),
+        )
+    } else if danger_style {
+        (
+            alpha(danger_col, if hov { 34 } else { 22 }),
+            danger_col,
+            alpha(danger_col, if hov { 130 } else { 90 }),
+        )
+    } else {
+        (
+            if hov {
+                mix(card2(), accent(), 0.12)
+            } else {
+                card2()
+            },
+            if hov { text_strong() } else { text_muted() },
+            if hov {
+                mix(border(), accent(), 0.5)
+            } else {
+                border()
+            },
+        )
+    };
+    let g = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_semibold(11.5), txt);
+    let p = ui.painter();
+    p.rect_filled(rect, 8.0, fill);
+    if !primary || !enabled {
+        p.rect_stroke(rect, 8.0, Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    }
+    p.galley_with_override_text_color(
+        egui::pos2(
+            rect.center().x - g.size().x * 0.5,
+            rect.center().y - g.size().y * 0.5,
+        ),
+        g,
+        txt,
+    );
+    resp.clicked() && enabled
+}
+
 fn chip_button(ui: &mut egui::Ui, label: &str) -> bool {
     let g = ui
         .painter()
@@ -10534,6 +12369,7 @@ impl App {
             || self.star_pop
             || self.model_menu_open
             || self.palette_open
+            || self.auto_jb_modal_open
             || (self.star_chat_open && !self.pet_at_hero)
         {
             return;
@@ -11587,7 +13423,7 @@ impl App {
                             .corner_radius(10).alt_text("DR1XXCode · Северное сияние"));
                         ui.add_space(4.);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("LUMINA").font(font_semibold(14.)).color(text_strong()));
+                            ui.label(RichText::new("DR1XXCode · Beta").font(font_semibold(14.)).color(text_strong()));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(RichText::new(format!("Версия {}", crate::updater::APP_VERSION)).size(12.).color(text_faint()));
                             });
@@ -14117,6 +15953,7 @@ impl eframe::App for App {
             advance_anim(&mut self.picker_anim, self.model_menu_open, dt, 0.18);
             advance_anim(&mut self.palette_anim, self.palette_open, dt, 0.16);
             advance_anim(&mut self.provider_anim, self.provider_open, dt, 0.18);
+            advance_anim(&mut self.auto_jb_modal_anim, self.auto_jb_modal_open, dt, 0.18);
         } else {
             self.nav_anim = nav_target;
             self.page_anim = 1.0;
@@ -14130,6 +15967,7 @@ impl eframe::App for App {
             self.picker_anim = if self.model_menu_open { 1.0 } else { 0.0 };
             self.palette_anim = if self.palette_open { 1.0 } else { 0.0 };
             self.provider_anim = if self.provider_open { 1.0 } else { 0.0 };
+            self.auto_jb_modal_anim = if self.auto_jb_modal_open { 1.0 } else { 0.0 };
         }
         let animating = (self.nav_anim - nav_target).abs() > 0.001
             || self.page_anim < 1.0
@@ -14142,7 +15980,8 @@ impl eframe::App for App {
             || (self.sidebar_open && self.sidebar_anim < 1.0)
             || (self.model_menu_open && self.picker_anim < 1.0)
             || (self.palette_open && self.palette_anim < 1.0)
-            || (self.provider_open && self.provider_anim < 1.0);
+            || (self.provider_open && self.provider_anim < 1.0)
+            || (self.auto_jb_modal_open && self.auto_jb_modal_anim < 1.0);
         // Launch chime once, completion / failure chimes on busy
         // transitions (armed by the worker events drained above).
         if !self.launch_sound_done {
@@ -14204,6 +16043,9 @@ impl eframe::App for App {
         }
         if self.provider_open {
             self.render_provider_modal(&ctx);
+        }
+        if self.auto_jb_modal_open {
+            self.render_auto_jb_modal(&ctx);
         }
         if self.sidebar_open {
             self.render_sidebar_drawer(&ctx);

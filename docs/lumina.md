@@ -1,4 +1,4 @@
-# LUMINA · DR1XXCode 1.1.0
+# DR1XXCode 1.0.0 Beta · LUMINA
 
 ## Устройство интерфейса
 

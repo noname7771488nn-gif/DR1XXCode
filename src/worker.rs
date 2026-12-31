@@ -238,6 +238,18 @@ pub enum Cmd {
     LoadContext {
         sid: Option<String>,
     },
+    /// Refresh Auto JB enabled state from the engine.
+    AutoJbGet,
+    /// Toggle Auto JB (`POST /_olliecode/abliterated?enabled=1|0`).
+    AutoJbSetEnabled(bool),
+    /// Load the current Auto JB instruction set + limits.
+    AutoJbLoadContent,
+    /// Save custom instructions, or reset to the bundled sheet when `None`.
+    AutoJbSaveContent {
+        content: Option<String>,
+    },
+    /// Rotate the engine egress route right now (Shield pill refresh button).
+    EgressRotate,
     WarpOldConnect {
         new_profile: bool,
     },
@@ -331,7 +343,40 @@ pub enum Evt {
         old: CardStatus,
         v2: CardStatus,
         egress: String,
+        egress_data: Value,
         shield: ShieldState,
+    },
+    /// Auto JB enabled state (initial sync, toggle result or error).
+    AutoJbStatus {
+        ok: bool,
+        enabled: bool,
+        error: Option<String>,
+    },
+    /// Auto JB instruction set loaded from the engine.
+    AutoJbContent {
+        ok: bool,
+        content: String,
+        default: String,
+        custom: bool,
+        max: usize,
+        error: Option<String>,
+    },
+    /// Auto JB instructions saved (or reset to the bundled default).
+    AutoJbSaved {
+        ok: bool,
+        reset: bool,
+        content: String,
+        custom: bool,
+        default: String,
+        max: usize,
+        enabled: Option<bool>,
+        error: Option<String>,
+    },
+    /// Result of a quick Shield pill egress rotation.
+    EgressRotated {
+        ok: bool,
+        title: String,
+        description: String,
     },
     /// Result of a background X-VPN / NoDramaVPN action.
     ShieldDone {
@@ -432,6 +477,7 @@ struct Worker {
     old_rt: Arc<CardRuntime>,
     v2_rt: Arc<CardRuntime>,
     egress_text: String,
+    egress_json: Value,
     shield: ShieldState,
     shield_visible: bool,
     xvpn_probing: bool,
@@ -439,6 +485,7 @@ struct Worker {
     last_xvpn_probe: Option<Instant>,
     last_drama_probe: Option<Instant>,
     egress_sig: String,
+    auto_jb_synced: bool,
 }
 
 impl Worker {
@@ -476,6 +523,7 @@ impl Worker {
             old_rt: CardRuntime::new(OLD_PREFIX, OLD_PORT_BASE),
             v2_rt: CardRuntime::new(V2_PREFIX, V2_PORT_BASE),
             egress_text: String::new(),
+            egress_json: Value::Null,
             shield: ShieldState {
                 mode: prefs.mode,
                 ..Default::default()
@@ -486,6 +534,7 @@ impl Worker {
             last_xvpn_probe: None,
             last_drama_probe: None,
             egress_sig: String::new(),
+            auto_jb_synced: false,
         }
     }
 
@@ -498,6 +547,7 @@ impl Worker {
             self.load_models();
             self.refresh_sessions(true);
             self.request_stats();
+            self.auto_jb_get();
         }
         self.refresh_warp();
         // Check GitHub Releases for a newer version in the background: the UI
@@ -1244,6 +1294,7 @@ impl Worker {
         let v2 = status_of(&self.v2_rt, "WARP Direct V2", true);
         if let Some(api) = self.api.clone() {
             if let Ok(eg) = api.egress_get() {
+                self.egress_json = eg.clone();
                 let cfg = eg.get("config").cloned().unwrap_or(Value::Null);
                 let active = cfg.get("activeMethod").and_then(|v| v.as_str()).unwrap_or("?");
                 let url = cfg.get("warpProxyUrl").and_then(|v| v.as_str()).unwrap_or("");
@@ -1256,6 +1307,7 @@ impl Worker {
             }
         } else {
             self.egress_text = "движок недоступен".to_string();
+            self.egress_json = Value::Null;
         }
         self.spawn_shield_probes();
         self.write_egress_mirror();
@@ -1263,7 +1315,264 @@ impl Worker {
             old,
             v2,
             egress: self.egress_text.clone(),
+            egress_data: self.egress_json.clone(),
             shield: self.shield.clone(),
+        });
+    }
+
+    /// Read Auto JB enabled state from the engine and publish it to the UI.
+    fn auto_jb_get(&mut self) {
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::AutoJbStatus {
+                ok: false,
+                enabled: false,
+                error: None,
+            });
+            return;
+        };
+        match api.auto_jb_status() {
+            Ok(v) => {
+                self.auto_jb_synced = true;
+                let enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+                self.emit(Evt::AutoJbStatus {
+                    ok: true,
+                    enabled,
+                    error: None,
+                });
+            }
+            Err(e) => self.emit(Evt::AutoJbStatus {
+                ok: false,
+                enabled: false,
+                error: Some(crate::api::strip_http_prefix(e)),
+            }),
+        }
+    }
+
+    fn auto_jb_set_enabled(&mut self, enabled: bool) {
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::AutoJbStatus {
+                ok: false,
+                enabled: false,
+                error: Some("Движок недоступен.".to_string()),
+            });
+            return;
+        };
+        match api.auto_jb_set_enabled(enabled) {
+            Ok(v) if v.get("ok").and_then(Value::as_bool).unwrap_or(false) => {
+                let enabled = v.get("enabled").and_then(Value::as_bool).unwrap_or(enabled);
+                self.emit(Evt::AutoJbStatus {
+                    ok: true,
+                    enabled,
+                    error: None,
+                });
+            }
+            Ok(v) => self.emit(Evt::AutoJbStatus {
+                ok: false,
+                enabled: false,
+                error: Some(
+                    v.get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("engine rejected the Auto JB state change")
+                        .to_string(),
+                ),
+            }),
+            Err(e) => self.emit(Evt::AutoJbStatus {
+                ok: false,
+                enabled: false,
+                error: Some(crate::api::strip_http_prefix(e)),
+            }),
+        }
+    }
+
+    fn auto_jb_load_content(&mut self) {
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::AutoJbContent {
+                ok: false,
+                content: String::new(),
+                default: String::new(),
+                custom: false,
+                max: 750_000,
+                error: Some("Движок недоступен.".to_string()),
+            });
+            return;
+        };
+        match api.auto_jb_content() {
+            Ok(v) => {
+                let content = v.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+                let default = v.get("default").and_then(Value::as_str).unwrap_or("").to_string();
+                let custom = v.get("custom").and_then(Value::as_bool).unwrap_or(false);
+                let max = v
+                    .get("max")
+                    .and_then(Value::as_u64)
+                    .filter(|n| *n > 0)
+                    .map(|n| n as usize)
+                    .unwrap_or(750_000);
+                self.emit(Evt::AutoJbContent {
+                    ok: true,
+                    content,
+                    default,
+                    custom,
+                    max,
+                    error: None,
+                });
+            }
+            Err(e) => self.emit(Evt::AutoJbContent {
+                ok: false,
+                content: String::new(),
+                default: String::new(),
+                custom: false,
+                max: 750_000,
+                error: Some(crate::api::strip_http_prefix(e)),
+            }),
+        }
+    }
+
+    fn emit_auto_jb_save_error(&mut self, reset: bool, error: String) {
+        self.emit(Evt::AutoJbSaved {
+            ok: false,
+            reset,
+            content: String::new(),
+            custom: false,
+            default: String::new(),
+            max: 0,
+            enabled: None,
+            error: Some(error),
+        });
+    }
+
+    /// `content = None` resets the instruction set to the bundled sheet.
+    /// Saving non-empty custom instructions also turns Auto JB on, matching
+    /// the old desktop editor.
+    fn auto_jb_save_content(&mut self, content: Option<String>) {
+        let Some(api) = self.api.clone() else {
+            self.emit_auto_jb_save_error(content.is_none(), "Движок недоступен.".to_string());
+            return;
+        };
+        match content {
+            None => match api.auto_jb_save_content(json!({ "reset": true })) {
+                Ok(v) if v.get("ok").and_then(Value::as_bool).unwrap_or(false) => {
+                    let mut content = String::new();
+                    let mut default = String::new();
+                    let mut custom = false;
+                    let mut max = 750_000usize;
+                    if let Ok(v) = api.auto_jb_content() {
+                        content = v.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+                        default = v.get("default").and_then(Value::as_str).unwrap_or("").to_string();
+                        custom = v.get("custom").and_then(Value::as_bool).unwrap_or(false);
+                        if let Some(n) = v.get("max").and_then(Value::as_u64).filter(|n| *n > 0) {
+                            max = n as usize;
+                        }
+                    }
+                    let enabled = api
+                        .auto_jb_status()
+                        .ok()
+                        .and_then(|v| v.get("enabled").and_then(Value::as_bool));
+                    self.emit(Evt::AutoJbSaved {
+                        ok: true,
+                        reset: true,
+                        content,
+                        custom,
+                        default,
+                        max,
+                        enabled,
+                        error: None,
+                    });
+                }
+                Ok(v) => self.emit_auto_jb_save_error(
+                    true,
+                    crate::api::strip_http_prefix(auto_jb_error_from(&v, "reset failed")),
+                ),
+                Err(e) => self.emit_auto_jb_save_error(
+                    true,
+                    crate::api::strip_http_prefix(e),
+                ),
+            },
+            Some(content) => match api.auto_jb_save_content(json!({ "content": content })) {
+                Ok(v) if v.get("ok").and_then(Value::as_bool).unwrap_or(false) => {
+                    let custom = v.get("custom").and_then(Value::as_bool).unwrap_or(false);
+                    let mut enabled = None;
+                    if !content.trim().is_empty() {
+                        if let Ok(ev) = api.auto_jb_set_enabled(true) {
+                            if ev.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                                enabled = ev.get("enabled").and_then(Value::as_bool);
+                            }
+                        }
+                    }
+                    self.emit(Evt::AutoJbSaved {
+                        ok: true,
+                        reset: false,
+                        content,
+                        custom,
+                        default: String::new(),
+                        max: 0,
+                        enabled,
+                        error: None,
+                    });
+                }
+                Ok(v) => self.emit_auto_jb_save_error(
+                    false,
+                    crate::api::strip_http_prefix(auto_jb_error_from(&v, "save failed")),
+                ),
+                Err(e) => self.emit_auto_jb_save_error(
+                    false,
+                    crate::api::strip_http_prefix(e),
+                ),
+            },
+        }
+    }
+
+    fn egress_rotate_quick(&mut self) {
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::EgressRotated {
+                ok: false,
+                title: "Egress rotation failed".to_string(),
+                description: "Движок недоступен.".to_string(),
+            });
+            return;
+        };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            match api.egress_rotate(json!({ "reason": "quick pill rotation" })) {
+                Ok(v) => {
+                    let ok = v.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    let r = v.get("result").cloned().unwrap_or(Value::Null);
+                    let method = r.get("method").and_then(Value::as_str).unwrap_or("");
+                    let title = if ok {
+                        format!("IP Switched ({})", egress_method_label(method))
+                    } else {
+                        "IP Switch Failed".to_string()
+                    };
+                    let from = r.get("fromIp").and_then(Value::as_str).unwrap_or("");
+                    let to = r.get("toIp").and_then(Value::as_str).unwrap_or("");
+                    let colo = r.get("colo").and_then(Value::as_str).unwrap_or("");
+                    let detail = r.get("detail").and_then(Value::as_str).unwrap_or("");
+                    let description = if !from.is_empty() && !to.is_empty() && from != to {
+                        if colo.is_empty() {
+                            format!("{from} → {to}")
+                        } else {
+                            format!("{from} → {to} ({colo})")
+                        }
+                    } else if !detail.is_empty() {
+                        detail.to_string()
+                    } else if !from.is_empty() {
+                        format!("{from} → {to}")
+                    } else {
+                        String::new()
+                    };
+                    let _ = tx.send(Evt::EgressRotated {
+                        ok,
+                        title,
+                        description,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(Evt::EgressRotated {
+                        ok: false,
+                        title: "Egress rotation failed".to_string(),
+                        description: crate::api::strip_http_prefix(e),
+                    });
+                }
+            }
         });
     }
 
@@ -1403,6 +1712,9 @@ impl Worker {
                     }
                 }
                 if self.api.is_some() {
+                    if !self.auto_jb_synced {
+                        self.auto_jb_get();
+                    }
                     if let Some(until) = self.models_reload_until {
                         if Instant::now() >= until {
                             self.models_reload_until = None;
@@ -1678,6 +1990,11 @@ impl Worker {
                     self.emit(Evt::Toast("Сначала выберите чат.".to_string()));
                 }
             }
+            Cmd::AutoJbGet => self.auto_jb_get(),
+            Cmd::AutoJbSetEnabled(enabled) => self.auto_jb_set_enabled(enabled),
+            Cmd::AutoJbLoadContent => self.auto_jb_load_content(),
+            Cmd::AutoJbSaveContent { content } => self.auto_jb_save_content(content),
+            Cmd::EgressRotate => self.egress_rotate_quick(),
             Cmd::WarpOldConnect { new_profile } => self.start_old_connect(new_profile, None),
             Cmd::WarpOldDisconnect => {
                 if let Some(api) = self.api.clone() {
@@ -1947,6 +2264,27 @@ impl Worker {
 
     fn engine_ready(&self) -> bool {
         self.api.is_some()
+    }
+}
+
+fn auto_jb_error_from(v: &Value, fallback: &str) -> String {
+    v.get("error")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+fn egress_method_label(method: &str) -> &'static str {
+    match method {
+        "wireguard" => "WireGuard",
+        "ssh-tunnel" => "SSH",
+        "cloudflare-worker" => "CF Proxy",
+        "cloudflare-warp" => "WARP",
+        "proxy-pool" => "Proxy Pool",
+        "tor" => "Tor",
+        "auto" => "Auto",
+        _ => "Direct",
     }
 }
 
