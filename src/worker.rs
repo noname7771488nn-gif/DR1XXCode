@@ -326,6 +326,7 @@ pub enum Evt {
         busy: bool,
     },
     Context(ContextData),
+    ContextFailed(String),
     Warp {
         old: CardStatus,
         v2: CardStatus,
@@ -1267,26 +1268,22 @@ impl Worker {
     }
 
     fn emit_context(&mut self, sid: &str, quiet_if_same: bool) {
-        let Some(api) = self.api.clone() else { return };
+        let failed = || self.emit(Evt::ContextFailed(sid.into()));
+        let Some(api) = self.api.clone() else { return failed() };
         let session = match api.session(sid) {
             Ok(s) => s,
-            Err(e) => {
-                self.emit(Evt::Toast(format!("Контекст: {e}")));
-                return;
-            }
+            Err(_) => return failed(),
         };
         let ctx_items = match api.context(sid) {
             Ok(c) => c,
-            Err(e) => {
-                self.emit(Evt::Toast(format!("Контекст: {e}")));
-                return;
-            }
+            Err(_) => return failed(),
         };
         let messages = api
             .recent_messages(sid, 200)
             .unwrap_or_else(|_| self.cur_messages.clone());
         let (limit, label) = self.limit_for_session(&session);
-        let data = context::compute(&session, &ctx_items, &messages, limit, label);
+        let mut data = context::compute(&session, &ctx_items, &messages, limit, label);
+        data.sid = sid.to_string();
         if quiet_if_same && data.sid == sid && self.last_context_sig == context_sig(&data) {
             return;
         }

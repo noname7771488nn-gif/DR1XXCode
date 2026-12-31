@@ -48,6 +48,7 @@ pub struct ContextData {
     pub measured: u64,
     pub est_total: u64,
     pub limit: u64,
+    pub limit_is_estimate: bool,
     pub usage_pct: Option<u32>,
     pub cache_pct: u32,
     pub sess_cache_pct: f64,
@@ -309,7 +310,9 @@ pub fn compute(
     let mut out = ContextData::default();
     out.sid = as_str(session.get("id")).to_string();
     out.title = as_str(session.get("title")).to_string();
-    out.limit = context_limit.filter(|n| *n > 0).unwrap_or(200_000);
+    let limit = context_limit.filter(|n| *n > 0);
+    out.limit_is_estimate = limit.is_none();
+    out.limit = limit.unwrap_or(200_000);
     out.model_label = model_label.unwrap_or_default();
     if out.model_label.is_empty() {
         let m = session.get("model");
@@ -318,7 +321,7 @@ pub fn compute(
     }
     if out.limit > 0 {
         let reserve = 16_000u64.max((out.limit as f64 * 0.15).round() as u64);
-        out.compaction_trigger = Some(out.limit.saturating_sub(reserve).max(1));
+        out.compaction_trigger = out.limit.checked_sub(reserve).filter(|n| *n > 0);
     }
 
     let mut raw = RawMap::new();
@@ -408,16 +411,14 @@ pub fn compute(
         }
     }
 
-    let (mut measured, mut last_in, mut last_read, mut last_write) = (0u64, 0u64, 0u64, 0u64);
+    let (mut measured, mut last_read) = (0u64, 0u64);
     if let Some(t) = &last_tokens {
         let input = as_u64(t.get("input"));
         let cache = t.get("cache").cloned().unwrap_or(Value::Null);
         let read = as_u64(cache.get("read"));
         let write = as_u64(cache.get("write"));
         measured = input + read + write;
-        last_in = input;
         last_read = read;
-        last_write = write;
     }
 
     // Cache + growth steps from the full session timeline.
@@ -503,9 +504,11 @@ pub fn compute(
     } else {
         out.sess_cache_pct.round() as u32
     };
-    out.cache_read = last_read.max(sess_read);
-    out.cache_in = if last_read == 0 { sess_in } else { last_in };
-    out.cache_write = if last_read == 0 { sess_write } else { last_write };
+    // Keep the raw counters on the same basis as sess_cache_pct, even if the
+    // latest prompt happens to be a cache miss.
+    out.cache_read = sess_read;
+    out.cache_in = sess_in;
+    out.cache_write = sess_write;
 
     // Unscaled estimates from visible content.
     let mut est_total: u64 = raw.map.values().map(|b| b.est_tok).sum();
@@ -532,13 +535,19 @@ pub fn compute(
             });
             total_used = measured;
         } else if est_total > measured {
-            let scale = measured as f64 / est_total as f64;
+            let mut cumulative = 0u128;
+            let mut allocated = 0u64;
             let over = (est_total - measured) as f64 / measured as f64;
             for (id, rb) in &raw.map {
                 if rb.est_tok == 0 {
                     continue;
                 }
-                let disp = ((rb.est_tok as f64) * scale).round().max(1.0) as u64;
+                // Round cumulative endpoints. Even when there are fewer tokens
+                // than categories, shares sum to exactly one measured prompt.
+                cumulative += rb.est_tok as u128;
+                let end = ((cumulative * measured as u128 + (est_total / 2) as u128) / est_total as u128) as u64;
+                let disp = end - allocated;
+                allocated = end;
                 buckets.push(Bucket {
                     id: id.clone(),
                     est_tok: rb.est_tok,
@@ -562,14 +571,7 @@ pub fn compute(
                     fmt_short(measured)
                 );
             }
-            // Make sure rounded buckets sum exactly to measured.
-            let sum: u64 = buckets.iter().map(|b| b.tokens).sum();
-            if sum != measured {
-                if let Some(first) = buckets.iter_mut().max_by_key(|b| b.tokens) {
-                    let diff = measured as i64 - sum as i64;
-                    first.tokens = (first.tokens as i64 + diff).max(1) as u64;
-                }
-            }
+            debug_assert_eq!(allocated, measured);
             total_used = measured;
         } else {
             for (id, rb) in &raw.map {
@@ -639,7 +641,7 @@ detail: rb.detail.clone(),
     }
 
     buckets.retain(|b| b.tokens > 0);
-    buckets.sort_by(|a, b| b.est_tok.cmp(&a.est_tok).then_with(|| b.tokens.cmp(&a.tokens)));
+    buckets.sort_by_key(|b| std::cmp::Reverse(b.tokens));
     let denom = total_used.max(1);
     for b in &mut buckets {
         b.share_used = b.tokens as f64 / denom as f64;
@@ -691,5 +693,38 @@ pub fn fmt_short(n: u64) -> String {
         format!("{:.1}k", n as f64 / 1000.0)
     } else {
         format!("{}", n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rounded_categories_match_tiny_prompts() {
+        let messages = vec![
+            json!({"type":"user", "text":"Пример пользовательского вопроса"}),
+            json!({"type":"system", "text":"Правила проекта"}),
+            json!({"type":"assistant", "tokens":{"input":1},
+                "content":[{"type":"reasoning", "text":"Анализ сообщения"}]}),
+        ];
+        let d = compute(&Value::Null, &messages, &messages, Some(8192), None);
+        assert_eq!(d.measured,1);
+        assert_eq!(d.buckets.iter().map(|b|b.tokens).sum::<u64>(), d.measured);
+        assert!(!d.limit_is_estimate && d.compaction_trigger.is_none());
+    }
+
+    #[test]
+    fn cache_totals_do_not_mix_recent_and_last_request() {
+        let messages = vec![
+            json!({"type":"assistant","tokens":{"input":10,"cache":{"read":13,"write":3}}}),
+            json!({"type":"assistant","tokens":{"input":25,"cache":{"read":45,"write":4}}}),
+        ];
+        let d = compute(&Value::Null, &messages,&messages,None,None);
+        assert_eq!((d.cache_in,d.cache_read,d.cache_write),(35,58,7));
+        assert_eq!(d.measured,74);
+        assert!((d.sess_cache_pct - 58.).abs() < 1e-6);
+        assert!(d.limit_is_estimate);
     }
 }

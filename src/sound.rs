@@ -1,27 +1,8 @@
-// DR1XXCode LUMINA — synthesized UI sound engine.
-//
-// Every cue is a short, soft mallet/bell motif rendered to 16-bit mono PCM
-// WAV at 44.1 kHz and cached in %APPDATA%\DR1XXCode\sounds\<pack>-v<ver>-<vol>\.
-// Playback on Windows uses winmm PlaySoundW (async, file based) so the UI never
-// blocks; other platforms stay silent. No external crates or audio assets.
-//
-// Sound design notes (v3):
-//   * raised-cosine attack and cosine release -> zero slope at both ends, so
-//     no clicks or hard starts;
-//   * upper partials decay faster than the fundamental -> a glassy "ping"
-//     that settles into a warm tone instead of a harsh square-ish buzz;
-//   * notes live in the C major pentatonic register (C5..C6) with only a
-//     whisper of high shimmer;
-//   * a short feedback-free echo tail gives air to crystalline packs;
-//   * the mix is peak-safe (no tanh drive) and the master gain follows the
-//     volume slider on a gentle curve.
+// Short UI cues. Windows output runs on a dedicated thread; the UI only posts events.
+#![cfg_attr(not(any(windows, test)), allow(dead_code))]
 
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-
-/// Bump to invalidate cached WAV files after changing the synth recipes.
-pub const CUE_VERSION: u32 = 3;
-const SAMPLE_RATE: u32 = 44_100;
+#[cfg(windows)]
+mod output;
 const TAU: f32 = std::f32::consts::TAU;
 
 /// Sound packs shown in "Звёздочка, звуки и анимация" → Звуки.
@@ -57,7 +38,7 @@ pub enum Sfx {
 }
 
 impl Sfx {
-    fn file(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             Sfx::Launch => "launch",
             Sfx::NewChat => "new_chat",
@@ -108,31 +89,14 @@ const C6: f32 = 1046.5;
 const E6: f32 = 1318.51;
 const G6: f32 = 1567.98;
 
-const CUE_CLICK: [Note; 1] = [n(A5, 0.0, 0.0, 52.0, 0.55)];
-const CUE_TOGGLE: [Note; 2] = [
-    n(G5, 0.0, 0.0, 64.0, 0.50),
-    n(C6, 0.0, 44.0, 110.0, 0.34),
-];
-const CUE_OPEN: [Note; 1] = [n(C5, E5, 0.0, 140.0, 0.50)];
-const CUE_CLOSE: [Note; 1] = [n(E5, 440.0, 0.0, 130.0, 0.46)];
-const CUE_NEW_CHAT: [Note; 2] = [
-    n(D5, 0.0, 0.0, 120.0, 0.46),
-    n(A5, 0.0, 78.0, 200.0, 0.40),
-];
-const CUE_SEND: [Note; 2] = [
-    n(C5, G5, 0.0, 130.0, 0.46),
-    n(G5, C6, 62.0, 140.0, 0.26),
-];
-const CUE_RECEIVE: [Note; 2] = [
-    n(E5, 0.0, 0.0, 160.0, 0.42),
-    n(A5, 0.0, 100.0, 250.0, 0.36),
-];
-const CUE_DONE: [Note; 4] = [
-    n(C5, 0.0, 0.0, 250.0, 0.40),
-    n(E5, 0.0, 68.0, 280.0, 0.36),
-    n(G5, 0.0, 136.0, 330.0, 0.34),
-    n(C6, 0.0, 204.0, 460.0, 0.26),
-];
+const CUE_CLICK: [Note; 1] = [n(590., 440., 0., 38., 0.36)];
+const CUE_TOGGLE: [Note; 1] = [n(520., 655., 0., 56., 0.37)];
+const CUE_OPEN: [Note; 1] = [n(390., 524., 0., 78., 0.36)];
+const CUE_CLOSE: [Note; 1] = [n(490., 360., 0., 68., 0.32)];
+const CUE_NEW_CHAT: [Note; 2] = [n(D5, 0.0, 0.0, 120.0, 0.46), n(A5, 0.0, 78.0, 200.0, 0.40)];
+const CUE_SEND: [Note; 2] = [n(C5, G5, 0.0, 130.0, 0.46), n(G5, C6, 62.0, 140.0, 0.26)];
+const CUE_RECEIVE: [Note; 2] = [n(E5, 0.0, 0.0, 160.0, 0.42), n(A5, 0.0, 100.0, 250.0, 0.36)];
+const CUE_DONE: [Note; 2] = [n(C5, 0.0, 0.0, 190.0, 0.38), n(G5, 0.0, 62.0, 245.0, 0.27)];
 const CUE_THEME: [Note; 3] = [
     n(440.0, 0.0, 0.0, 190.0, 0.40),
     n(E5, 0.0, 64.0, 220.0, 0.36),
@@ -147,14 +111,7 @@ const CUE_STAR: [Note; 3] = [
     n(E6, 0.0, 56.0, 170.0, 0.27),
     n(G6, 0.0, 112.0, 250.0, 0.18),
 ];
-const CUE_PREVIEW: [Note; 6] = [
-    n(C5, 0.0, 0.0, 190.0, 0.32),
-    n(D5, 0.0, 74.0, 190.0, 0.30),
-    n(E5, 0.0, 148.0, 200.0, 0.30),
-    n(G5, 0.0, 222.0, 240.0, 0.30),
-    n(C6, 0.0, 296.0, 380.0, 0.28),
-    n(G6, 0.0, 380.0, 360.0, 0.10),
-];
+const CUE_PREVIEW: [Note; 2] = CUE_DONE;
 // Star flight: a feather-light rising shimmer for take-off / gliding.
 const CUE_FLY: [Note; 4] = [
     n(C5, G5, 0.0, 320.0, 0.28),
@@ -196,14 +153,8 @@ const PET_OFFENDED: [Note; 2] = [
     n(220.0, 0.0, 0.0, 160.0, 0.46),
     n(174.61, 0.0, 130.0, 220.0, 0.40),
 ];
-const PET_CURIOUS: [Note; 2] = [
-    n(D5, 0.0, 0.0, 110.0, 0.36),
-    n(A5, 0.0, 92.0, 210.0, 0.32),
-];
-const PET_HAPPY: [Note; 2] = [
-    n(E5, 0.0, 0.0, 110.0, 0.38),
-    n(G5, 0.0, 88.0, 190.0, 0.33),
-];
+const PET_CURIOUS: [Note; 2] = [n(D5, 0.0, 0.0, 110.0, 0.36), n(A5, 0.0, 92.0, 210.0, 0.32)];
+const PET_HAPPY: [Note; 2] = [n(E5, 0.0, 0.0, 110.0, 0.38), n(G5, 0.0, 88.0, 190.0, 0.33)];
 
 fn cue_notes(sfx: Sfx) -> &'static [Note] {
     match sfx {
@@ -344,7 +295,7 @@ fn profile(pack: &str) -> Profile {
     }
 }
 
-fn canonical_pack(pack: &str) -> &str {
+fn canonical_pack(pack: &str) -> &'static str {
     match pack {
         "velvet" | "soft" => "velvet",
         "bubble" => "bubble",
@@ -355,32 +306,14 @@ fn canonical_pack(pack: &str) -> &str {
     }
 }
 
-fn app_data_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("DR1XXCODE_DATA_DIR") {
-        return PathBuf::from(d);
-    }
-    if let Some(d) = std::env::var_os("APPDATA") {
-        return PathBuf::from(d).join("DR1XXCode");
-    }
-    if let Some(h) = std::env::var_os("HOME") {
-        return PathBuf::from(h).join(".config").join("DR1XXCode");
-    }
-    PathBuf::from(".dr1xxcode")
-}
-
-fn cache_dir(pack: &str, volume: u8) -> PathBuf {
-    app_data_dir()
-        .join("sounds")
-        .join(format!("{}-v{}-{}", canonical_pack(pack), CUE_VERSION, volume))
-}
-
-fn synth(notes: &[Note], prof: &Profile, volume: u8) -> Vec<i16> {
+fn synth(notes: &[Note], prof: &Profile, sample_rate: u32) -> Vec<f32> {
     let mut end_ms = 0.0_f32;
     for note in notes {
         end_ms = end_ms.max(note.at + note.dur);
     }
-    let sr = SAMPLE_RATE as f32;
-    let tail_ms = 30.0 + prof.echo_ms * 2.1;
+    let sr = sample_rate as f32;
+    let short = end_ms < 100.;
+    let tail_ms = if short { 0. } else { prof.echo_ms * 2.1 };
     let total = ((end_ms + tail_ms) / 1000.0 * sr).ceil() as usize;
     let mut buf = vec![0.0_f32; total];
 
@@ -395,7 +328,7 @@ fn synth(notes: &[Note], prof: &Profile, volume: u8) -> Vec<i16> {
         } else {
             f0
         };
-        let attack = (prof.attack_ms / 1000.0).min(dur * 0.35).max(0.0008);
+        let attack = (prof.attack_ms / 1000.0).min(if short { 0.002 } else { 0.004 });
         let release = (dur * 0.42).clamp(0.02, 0.16).min(dur * 0.6);
         let mut phase = 0.0_f32;
         let mut noise_state: u32 = (0x9e37_79b9u32.wrapping_mul(ni as u32 + 7)) | 1;
@@ -422,9 +355,7 @@ fn synth(notes: &[Note], prof: &Profile, volume: u8) -> Vec<i16> {
             }
             s *= body;
             if prof.noise > 0.0 {
-                noise_state = noise_state
-                    .wrapping_mul(1664525)
-                    .wrapping_add(1013904223);
+                noise_state = noise_state.wrapping_mul(1664525).wrapping_add(1013904223);
                 let rnd = ((noise_state >> 9) as f32 / 4_194_304.0) * 2.0 - 1.0;
                 // One-pole low-pass takes the hard edge off the noise tick.
                 noise_lp += (rnd - noise_lp) * 0.35;
@@ -452,7 +383,8 @@ fn synth(notes: &[Note], prof: &Profile, volume: u8) -> Vec<i16> {
     }
 
     // Small room tail: two soft echo taps of the dry signal.
-    if prof.echo_mix > 0.0 && prof.echo_ms > 0.0 {
+    if !short && prof.echo_mix > 0.0 && prof.echo_ms > 0.0 {
+        let wet = prof.echo_mix * 0.35;
         let d = (prof.echo_ms / 1000.0 * sr).round() as usize;
         let dry = buf.clone();
         for (i, v) in dry.iter().enumerate() {
@@ -460,11 +392,11 @@ fn synth(notes: &[Note], prof: &Profile, volume: u8) -> Vec<i16> {
                 continue;
             }
             if i + d < buf.len() {
-                buf[i + d] += v * prof.echo_mix;
+                buf[i + d] += v * wet;
             }
             let d2 = d * 2;
             if i + d2 < buf.len() {
-                buf[i + d2] += v * prof.echo_mix * prof.echo_mix * 0.7;
+                buf[i + d2] += v * wet * wet * 0.7;
             }
         }
     }
@@ -478,165 +410,63 @@ fn synth(notes: &[Note], prof: &Profile, volume: u8) -> Vec<i16> {
     }
 
     let peak = buf.iter().fold(0.0_f32, |m, x| m.max(x.abs()));
-    if peak <= 1e-6 {
-        return vec![0; total];
+    // Leave headroom for overlapping releases; volume is applied by the mixer.
+    let gain = 0.64 * prof.amp / peak.max(0.85);
+    for x in &mut buf {
+        *x *= gain;
     }
-    // Keep quiet cues quiet, only shaving peaks that would otherwise clip.
-    let headroom = 0.9 / peak.max(0.85);
-    let master = (volume.min(100) as f32 / 100.0).powf(1.55) * 0.82 * prof.amp;
-    let gain = headroom * master;
-    let mut out = Vec::with_capacity(total);
-    for x in buf {
-        let v = (x * gain).clamp(-0.97, 0.97);
-        out.push((v * 32767.0).round() as i16);
-    }
-    out
+    buf
 }
 
-fn write_wav(path: &Path, samples: &[i16]) -> std::io::Result<()> {
-    let data_len = (samples.len() * 2) as u32;
-    let mut b = Vec::with_capacity(44 + samples.len() * 2);
-    b.extend_from_slice(b"RIFF");
-    b.extend_from_slice(&(36 + data_len).to_le_bytes());
-    b.extend_from_slice(b"WAVE");
-    b.extend_from_slice(b"fmt ");
-    b.extend_from_slice(&16u32.to_le_bytes());
-    b.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    b.extend_from_slice(&1u16.to_le_bytes()); // mono
-    b.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    b.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
-    b.extend_from_slice(&2u16.to_le_bytes());
-    b.extend_from_slice(&16u16.to_le_bytes());
-    b.extend_from_slice(b"data");
-    b.extend_from_slice(&data_len.to_le_bytes());
-    for s in samples {
-        b.extend_from_slice(&s.to_le_bytes());
-    }
-    std::fs::write(path, b)
+pub fn configure(pack: &str, enabled: bool, volume: u8) {
+    #[cfg(windows)]
+    output::configure(canonical_pack(pack), enabled, volume);
+    #[cfg(not(windows))]
+    let _ = (pack, enabled, volume);
 }
 
-/// Generate every cue of `pack` for `volume` if the cache folder is missing.
-pub fn prewarm(pack: &str, volume: u8) {
-    let dir = cache_dir(pack, volume);
-    if dir.join(".ok").is_file() {
-        return;
-    }
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let prof = profile(pack);
-    for sfx in [
-        Sfx::Launch,
-        Sfx::NewChat,
-        Sfx::Send,
-        Sfx::Done,
-        Sfx::Receive,
-        Sfx::Toggle,
-        Sfx::Open,
-        Sfx::Close,
-        Sfx::Error,
-        Sfx::Theme,
-        Sfx::Star,
-        Sfx::Click,
-        Sfx::Preview,
-        Sfx::Fly,
-        Sfx::Land,
-    ] {
-        let samples = synth(cue_notes(sfx), &prof, volume);
-        let _ = write_wav(&dir.join(format!("{}.wav", sfx.file())), &samples);
-    }
-    for mood in [
-        "happy", "joy", "excited", "sleepy", "offended", "curious",
-    ] {
-        let (name, notes) = pet_notes(mood);
-        let samples = synth(notes, &prof, volume);
-        let _ = write_wav(&dir.join(format!("{name}.wav")), &samples);
-    }
-    let _ = std::fs::write(dir.join(".ok"), b"DR1XXCode LUMINA sounds v3");
-}
-
-#[cfg(windows)]
-fn play_file(path: &Path) {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "winmm")]
-    extern "system" {
-        fn PlaySoundW(psz_sound: *const u16, hmod: *mut core::ffi::c_void, fdw_sound: u32) -> i32;
-    }
-    const SND_ASYNC: u32 = 0x0001;
-    const SND_NODEFAULT: u32 = 0x0002;
-    const SND_FILENAME: u32 = 0x0002_0000;
-    let wide: Vec<u16> = path
-        .as_os_str()
-        .encode_wide()
-        .chain(std::iter::once(0))
-        .collect();
-    unsafe {
-        PlaySoundW(
-            wide.as_ptr(),
-            std::ptr::null_mut(),
-            SND_FILENAME | SND_ASYNC | SND_NODEFAULT,
-        );
-    }
-}
-
-static LAST_PLAY: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-
-fn throttle(gap_ms: u64) -> bool {
-    let Ok(mut guard) = LAST_PLAY.lock() else {
-        return true;
-    };
-    let now = std::time::Instant::now();
-    if let Some(last) = *guard {
-        if now.duration_since(last) < std::time::Duration::from_millis(gap_ms) {
-            return false;
-        }
-    }
-    *guard = Some(now);
-    true
-}
-
-/// Play a UI cue. Silent no-op on non-Windows targets or when volume is 0.
 pub fn play(pack: &str, sfx: Sfx, volume: u8) {
-    if volume == 0 {
-        return;
-    }
     #[cfg(windows)]
-    {
-        let gap = match sfx {
-            Sfx::Launch | Sfx::Preview => 0,
-            Sfx::Error | Sfx::Done => 90,
-            _ => 34,
-        };
-        if gap > 0 && !throttle(gap) {
-            return;
-        }
-        prewarm(pack, volume);
-        let file = cache_dir(pack, volume).join(format!("{}.wav", sfx.file()));
-        play_file(&file);
-    }
+    output::play(canonical_pack(pack), sfx.key(), cue_notes(sfx), volume);
     #[cfg(not(windows))]
-    {
-        let _ = (pack, sfx);
-    }
+    let _ = (pack, sfx, volume);
 }
 
-/// Play the star companion's motif for a pet emotion ("happy", "joy", ...).
 pub fn play_pet(pack: &str, emotion: &str, volume: u8) {
-    if volume == 0 {
-        return;
-    }
     #[cfg(windows)]
     {
-        if !throttle(70) {
-            return;
-        }
-        prewarm(pack, volume);
-        let (name, _) = pet_notes(emotion);
-        let file = cache_dir(pack, volume).join(format!("{name}.wav"));
-        play_file(&file);
+        let (id, notes) = pet_notes(emotion);
+        output::play(canonical_pack(pack), id, notes, volume);
     }
     #[cfg(not(windows))]
-    {
-        let _ = (pack, emotion);
+    let _ = (pack, emotion, volume);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fast_attack_and_clean_release() {
+        for (pack, _) in PACKS {
+            for sfx in [
+                Sfx::Click,
+                Sfx::Toggle,
+                Sfx::Open,
+                Sfx::Close,
+                Sfx::Send,
+                Sfx::Done,
+                Sfx::Error,
+            ] {
+                for rate in [44_100, 48_000] {
+                    let clip = synth(cue_notes(sfx), &profile(pack), rate);
+                    assert!(clip[..rate as usize / 250].iter().any(|s| s.abs() > 0.012));
+                    assert!(clip.iter().all(|x| x.is_finite() && x.abs() < 0.68));
+                    assert_eq!((clip[0], clip[clip.len() - 1]), (0., 0.));
+                    if matches!(sfx, Sfx::Toggle | Sfx::Click | Sfx::Open | Sfx::Close) {
+                        assert!(clip.len() < rate as usize / 10);
+                    }
+                }
+            }
+        }
     }
 }

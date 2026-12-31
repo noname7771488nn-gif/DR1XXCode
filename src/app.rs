@@ -1,6 +1,8 @@
 // DR1XXCode — egui interface: chat, context breakdown, and the two
 // WARP cards (WARP Direct + WARP Direct V2).
 mod workspace;
+mod inspector;
+mod winter;
 mod orbit;
 mod transcript;
 use crate::context::{fmt_short, tool_category, Bucket, ContextData};
@@ -395,7 +397,8 @@ fn active_theme_index() -> usize {
 }
 
 pub fn theme() -> &'static Theme {
-    &themes()[active_theme_index()]
+    let index = ACTIVE_THEME.load(std::sync::atomic::Ordering::Relaxed);
+    themes().get(index).unwrap_or_else(|| winter::palette())
 }
 
 pub fn active_theme_id() -> &'static str {
@@ -412,6 +415,10 @@ pub fn is_light() -> bool {
 }
 
 pub fn set_theme(id: &str) -> bool {
+    if id == winter::ID {
+        ACTIVE_THEME.store(themes().len(), std::sync::atomic::Ordering::Relaxed);
+        return true;
+    }
     if let Some(i) = themes().iter().position(|t| t.id == id) {
         ACTIVE_THEME.store(i, std::sync::atomic::Ordering::Relaxed);
         true
@@ -538,6 +545,8 @@ struct AppPrefs {
     star_pixel: bool,
     star_mood_glow: bool,
     star_seasonal: bool,
+    winter_always: bool,
+    winter_lights: bool,
     star_snow_pile: bool,
     star_hat_auto: bool,
     sounds_ui: bool,
@@ -570,6 +579,8 @@ impl Default for AppPrefs {
             star_pixel: true,
             star_mood_glow: true,
             star_seasonal: true,
+            winter_always: false,
+            winter_lights: true,
             star_snow_pile: true,
             star_hat_auto: true,
             sounds_ui: true,
@@ -942,6 +953,8 @@ fn load_prefs() -> AppPrefs {
     flag("star_pixel", &mut p.star_pixel);
     flag("star_mood_glow", &mut p.star_mood_glow);
     flag("star_seasonal", &mut p.star_seasonal);
+    flag("winter_always", &mut p.winter_always);
+    flag("winter_lights", &mut p.winter_lights);
     flag("star_snow_pile", &mut p.star_snow_pile);
     flag("star_hat_auto", &mut p.star_hat_auto);
     flag("sounds_ui", &mut p.sounds_ui);
@@ -983,6 +996,8 @@ fn save_prefs(p: &AppPrefs) {
         "star_pixel": p.star_pixel,
         "star_mood_glow": p.star_mood_glow,
         "star_seasonal": p.star_seasonal,
+        "winter_always": p.winter_always,
+        "winter_lights": p.winter_lights,
         "star_snow_pile": p.star_snow_pile,
         "star_hat_auto": p.star_hat_auto,
         "sounds_ui": p.sounds_ui,
@@ -1081,10 +1096,6 @@ fn cat_meta(id: &str) -> (&'static str, &'static str, Color32) {
         "reserve" => ("Резерв", "Резерв", Color32::from_rgb(0xe3, 0xb3, 0x54)),
         _ => ("Прочее", "Прочее", Color32::from_rgb(0x8a, 0x8f, 0x98)),
     }
-}
-
-fn cat_color(id: &str) -> Color32 {
-    cat_meta(id).2
 }
 
 fn is_settings_cat(id: &str) -> bool {
@@ -2237,8 +2248,6 @@ fn err_text_color() -> Color32 {
     }
 }
 
-
-
 /// Separate reasoning disclosure: "Размышления 12 с ▾" (semibold 650 label,
 /// 12px gray meta, CSS-triangle caret).
 fn rune_reason_row(ui: &mut egui::Ui, width: f32, dur: &str) -> bool {
@@ -3086,7 +3095,15 @@ fn model_selector_widget(ui: &mut egui::Ui, model: Option<&ModelItem>, menu_open
         col,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Выбрать модель или подключить провайдера")
+        .on_hover_text(model.map_or_else(
+            || "Выбрать модель или подключить провайдера".to_string(),
+            |m| {
+                format!(
+                    "{} · {}\nВыбрать модель или подключить провайдера",
+                    m.provider_name, m.name
+                )
+            },
+        ))
 }
 
 /// Composer variant picker ("Max" / "High" ...), same flat 28px style.
@@ -3129,111 +3146,9 @@ fn variant_selector_widget(
     );
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Вариант модели: Max — максимум размышлений")
+            .on_hover_text("Выбрать вариант модели")
     } else {
         resp.on_hover_text("У этой модели один вариант")
-    }
-}
-
-fn render_context_raw(ui: &mut egui::Ui, d: &ContextData) {
-    for (k, v) in [
-        ("sid", d.sid.clone()),
-        ("measured", d.measured.to_string()),
-        ("est_total", d.est_total.to_string()),
-        ("limit", d.limit.to_string()),
-        ("usage_pct", format!("{:?}", d.usage_pct)),
-        ("cache_pct", d.cache_pct.to_string()),
-        ("sess_cache_pct", format!("{:.2}", d.sess_cache_pct)),
-        ("cache_read", d.cache_read.to_string()),
-        ("cache_in", d.cache_in.to_string()),
-        ("cache_write", d.cache_write.to_string()),
-        ("unattributed", d.unattributed.to_string()),
-        ("compacted", d.compacted.to_string()),
-        ("is_estimate_only", d.is_estimate_only.to_string()),
-    ] {
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                [116.0, 18.0],
-                egui::Label::new(RichText::new(k).size(11.5).color(text_faint())),
-            );
-            ui.label(RichText::new(v).size(11.5).monospace().color(text_strong()));
-        });
-    }
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(format!("steps · {}", d.steps.len()))
-            .size(11.5)
-            .color(text_faint()),
-    );
-    if d.steps.is_empty() {
-        ui.label(RichText::new("нет шагов").size(12.0).color(text_faint()));
-        return;
-    }
-    egui::Frame::NONE
-        .fill(card())
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(8, 6))
-        .show(ui, |ui| {
-            ui.set_min_width((ui.available_width() - 18.0).max(180.0));
-            ui.horizontal(|ui| {
-                for (h, wdt) in [
-                    ("#", 28.0),
-                    ("prompt", 60.0),
-                    ("delta", 52.0),
-                    ("cache", 42.0),
-                    ("cat", 70.0),
-                ] {
-                    ui.add_sized(
-                        [wdt, 16.0],
-                        egui::Label::new(RichText::new(h).size(10.5).monospace().color(text_faint())),
-                    );
-                }
-            });
-            for s in &d.steps {
-                ui.horizontal(|ui| {
-                    for (val, wdt) in [
-                        (format!("#{}", s.index), 28.0),
-                        (fmt_short(s.prompt), 60.0),
-                        (format!("+{}", fmt_short(s.delta)), 52.0),
-                        (format!("{}%", s.cache_pct), 42.0),
-                        (s.primary_cat.clone(), 70.0),
-                    ] {
-                        ui.add_sized(
-                            [wdt, 16.0],
-                            egui::Label::new(RichText::new(val).size(11.0).monospace().color(text_strong()))
-                                .truncate(),
-                        );
-                    }
-                });
-            }
-        });
-    ui.add_space(10.0);
-    ui.label(
-        RichText::new(format!("buckets · {}", d.buckets.len()))
-            .size(11.5)
-            .color(text_faint()),
-    );
-    for b in &d.buckets {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(b.id.clone()).size(11.5).monospace().color(text_strong()));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {:.1}% · {} items",
-                        fmt_short(b.tokens),
-                        b.share_used * 100.0,
-                        b.items.len()
-                    ))
-                    .size(11.0)
-                    .monospace()
-                    .color(text_muted()),
-                );
-            });
-        });
-    }
-    if !d.reconcile_note.is_empty() {
-        ui.add_space(8.0);
-        ui.label(RichText::new(d.reconcile_note.clone()).size(11.0).color(text_faint()));
     }
 }
 
@@ -3437,6 +3352,8 @@ pub struct App {
     engine_text: String,
     context: Option<ContextData>,
     context_loading: bool,
+    context_failed: bool,
+    context_enter: Option<Instant>,
     ledger_open: HashSet<String>,
     old_status: CardStatus,
     v2_status: CardStatus,
@@ -3461,11 +3378,11 @@ pub struct App {
     /// One-shot launch chime flag.
     launch_sound_done: bool,
     // ---- LUMINA motion (Layer 5): eased 0..1 progress values.
-    /// Sidebar width: 0 = 56 px rail, 1 = 216 px expanded panel.
+    /// Sidebar width: 0 = 56 px rail, 1 = 240 px expanded panel.
     nav_anim: f32,
-    /// Non-home workspace page entrance (fade + slide-up).
+    /// Non-home workspace page entrance.
     page_anim: f32,
-    /// Hero bloom on the welcome screen.
+    /// Entrance of the dotted wave on the launch screen.
     welcome_anim: f32,
     /// Appearance modal entrance.
     appear_anim: f32,
@@ -3498,9 +3415,7 @@ pub struct App {
     context_raw: bool,
     focus_search: bool,
     focus_composer: bool,
-    /// Composer "Auto JB" switch (visual state in this build).
-
-    /// Footer WARP pill: mask the current IP as "•••••••• · OTP".
+    /// Mask the current address in connection settings.
     mask_ip: bool,
     /// Shield modal view: false = Simple (Usage Shield overview), true = Advanced.
     shield_advanced: bool,
@@ -3616,18 +3531,11 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let prefs = load_prefs();
-        set_theme(&prefs.theme);
+        set_theme(prefs.effective_theme());
         setup_style(&cc.egui_ctx);
-        // Persist migrations (LUMINA theme_v2 marker, legacy sound-pack alias)
-        // once on startup so appearance.json matches what the UI shows.
-        save_prefs(&prefs);
-        // LUMINA: render the cached WAV cue pack in the background so the
-        // launch chime and first clicks have zero synthesis latency.
-        {
-            let p = prefs.sounds_pack.clone();
-            let v = prefs.sounds_volume;
-            std::thread::spawn(move || crate::sound::prewarm(&p, v));
-        }
+        // Seasonal overrides are resolved at runtime. Only explicit changes
+        // should write the user's underlying theme back to disk.
+        crate::sound::configure(&prefs.sounds_pack, prefs.sounds, prefs.sounds_volume);
         let backend = crate::worker::start();
         let now = Instant::now();
         let pet_seed = std::time::SystemTime::now()
@@ -3660,6 +3568,8 @@ impl App {
             engine_text: "Подключение к движку…".to_string(),
             context: None,
             context_loading: false,
+            context_failed: false,
+            context_enter: None,
             ledger_open: HashSet::new(),
             old_status: CardStatus::default(),
             v2_status: CardStatus::default(),
@@ -3923,10 +3833,12 @@ impl App {
     fn toggle_context(&mut self) {
         self.context_open = !self.context_open;
         if self.context_open {
-            self.context_loading = self.current_sid.is_some();
-            self.send(Cmd::LoadContext {
-                sid: self.current_sid.clone(),
-            });
+            self.context_enter = Some(Instant::now());
+            self.refresh_inspector();
+            self.play_sfx(crate::sound::Sfx::Open);
+        } else {
+            self.focus_composer = true;
+            self.play_sfx(crate::sound::Sfx::Close);
         }
     }
 
@@ -3996,7 +3908,6 @@ impl App {
                             self.provider_open = false;
                             self.reset_provider_form();
                             self.show_toast(message);
-                            self.play_sfx(crate::sound::Sfx::Done);
                             // Reopen the picker so the freshly added models are visible.
                             self.open_model_picker();
                         } else {
@@ -4068,6 +3979,8 @@ impl App {
                     self.expanded_tool_details.clear();
                     self.context = None;
                     self.context_loading = true;
+                    self.context_failed = false;
+                    self.context_raw = false;
                     self.ledger_open.clear();
                     self.model_menu_open = false;
                     self.variant_menu_open = false;
@@ -4126,8 +4039,17 @@ impl App {
                     }
                 }
                 Evt::Context(data) => {
-                    self.context = Some(data);
-                    self.context_loading = false;
+                    if self.current_sid.as_deref() == Some(data.sid.as_str()) {
+                        self.context = Some(data);
+                        self.context_loading = false;
+                        self.context_failed = false;
+                    }
+                }
+                Evt::ContextFailed(sid) => {
+                    if self.current_sid.as_deref() == Some(sid.as_str()) {
+                        self.context_loading = false;
+                        self.context_failed = true;
+                    }
                 }
                 Evt::Warp {
                     old,
@@ -4354,8 +4276,7 @@ impl App {
     fn render_nav_page(&mut self, ui: &mut egui::Ui) {
         let e = ease_out_cubic(self.page_anim);
         if self.motion_enabled() && e < 1.0 {
-            ui.add_space((1.0 - e) * 14.0);
-            ui.set_opacity(0.25 + 0.75 * e);
+            ui.set_opacity(0.5 + 0.5 * e);
         }
         match self.nav_page {
             NavPage::Home => {}
@@ -4392,42 +4313,45 @@ impl App {
 
                         // ---- Stat tiles ----
                         let total = self.sessions.len();
-                        let ok_n = self
-                            .sessions
-                            .iter()
-                            .filter(|s| s.outcome == "succeeded")
-                            .count();
-                        let fail_n = self
-                            .sessions
-                            .iter()
-                            .filter(|s| s.outcome == "failed")
-                            .count();
+                        let ok_n = self.sessions.iter().filter(|s| s.outcome == "succeeded").count();
+                        let fail_n = self.sessions.iter().filter(|s| s.outcome == "failed").count();
                         let stats = self.stats.clone();
-                        let ctx_text = self
-                            .context
-                            .as_ref()
-                            .map(|c| {
-                                if c.limit > 0 {
-                                    format!("{} / {}", fmt_short(c.measured), fmt_short(c.limit))
-                                } else {
-                                    fmt_short(c.measured)
-                                }
-                            })
-                            .unwrap_or_else(|| "—".to_string());
                         let sessions_n = stats
                             .as_ref()
                             .map(|s| s.sessions.max(total as u64))
                             .unwrap_or(total as u64);
 
-                        let steps = stats.as_ref().map(|st|fmt_group(st.steps)).unwrap_or_else(||"—".into());
-                        let metrics=[("Чаты", sessions_n.to_string()),("Завершены",ok_n.to_string()),("С ошибками",fail_n.to_string()),("Шаги",steps)];
-                        let (r,_) = ui.allocate_exact_size(egui::vec2(col_w,72.),Sense::hover());
-                        let p=ui.painter();
-                        for (i,(label,value)) in metrics.iter().enumerate() {
-                            let x=r.left()+i as f32*col_w*0.25;
-                            if i!=0 {p.vline(x,r.top()+8. ..=r.bottom()-8.,Stroke::new(1.,border()));}
-                            p.text(egui::pos2(x+16.,r.top()+4.),Align2::LEFT_TOP,*label,FontId::proportional(12.),text_faint());
-                            p.text(egui::pos2(x+16.,r.top()+26.),Align2::LEFT_TOP,value,font_semibold(22.),text_strong());
+                        let steps = stats
+                            .as_ref()
+                            .map(|st| fmt_group(st.steps))
+                            .unwrap_or_else(|| "—".into());
+                        let metrics = [
+                            ("Чаты", sessions_n.to_string()),
+                            ("Завершены", ok_n.to_string()),
+                            ("С ошибками", fail_n.to_string()),
+                            ("Шаги", steps),
+                        ];
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(col_w, 72.), Sense::hover());
+                        let p = ui.painter();
+                        for (i, (label, value)) in metrics.iter().enumerate() {
+                            let x = r.left() + i as f32 * col_w * 0.25;
+                            if i != 0 {
+                                p.vline(x, r.top() + 8. ..=r.bottom() - 8., Stroke::new(1., border()));
+                            }
+                            p.text(
+                                egui::pos2(x + 16., r.top() + 4.),
+                                Align2::LEFT_TOP,
+                                *label,
+                                FontId::proportional(12.),
+                                text_faint(),
+                            );
+                            p.text(
+                                egui::pos2(x + 16., r.top() + 26.),
+                                Align2::LEFT_TOP,
+                                value,
+                                font_semibold(22.),
+                                text_strong(),
+                            );
                         }
 
                         // ---- Token breakdown (real engine stats) ----
@@ -4435,12 +4359,7 @@ impl App {
                             let (r, _) = ui.allocate_exact_size(egui::vec2(col_w, 178.0), Sense::hover());
                             let p = ui.painter().clone();
                             p.rect_filled(r, 14.0, card());
-                            p.rect_stroke(
-                                r,
-                                14.0,
-                                Stroke::new(1.0, border()),
-                                egui::StrokeKind::Inside,
-                            );
+                            p.rect_stroke(r, 14.0, Stroke::new(1.0, border()), egui::StrokeKind::Inside);
                             p.text(
                                 egui::pos2(r.left() + 18.0, r.top() + 16.0),
                                 Align2::LEFT_TOP,
@@ -4565,18 +4484,10 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             // Activity chart
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2(left_w, card_h),
-                                Sense::hover(),
-                            );
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(left_w, card_h), Sense::hover());
                             let p = ui.painter().clone();
                             p.rect_filled(r, 14.0, card());
-                            p.rect_stroke(
-                                r,
-                                14.0,
-                                Stroke::new(1.0, border()),
-                                egui::StrokeKind::Inside,
-                            );
+                            p.rect_stroke(r, 14.0, Stroke::new(1.0, border()), egui::StrokeKind::Inside);
                             p.text(
                                 egui::pos2(r.left() + 16.0, r.top() + 14.0),
                                 Align2::LEFT_TOP,
@@ -4587,23 +4498,42 @@ impl App {
                             let today = chrono::Local::now().date_naive();
                             let mut counts = [0_u32; 7];
                             for session in &self.sessions {
-                                if let Some(t)=chrono::DateTime::from_timestamp_millis(session.updated as i64) {
-                                    let age=(today-t.with_timezone(&chrono::Local).date_naive()).num_days();
-                                    if (0..7).contains(&age) {counts[6-age as usize]+=1;}
+                                if let Some(t) = chrono::DateTime::from_timestamp_millis(session.updated as i64)
+                                {
+                                    let age = (today - t.with_timezone(&chrono::Local).date_naive()).num_days();
+                                    if (0..7).contains(&age) {
+                                        counts[6 - age as usize] += 1;
+                                    }
                                 }
                             }
-                            p.text(egui::pos2(r.right()-16.,r.top()+14.),Align2::RIGHT_TOP,plural_ru(counts.iter().sum::<u32>() as usize,"чат","чата","чатов"),FontId::proportional(11.),text_faint());
+                            p.text(
+                                egui::pos2(r.right() - 16., r.top() + 14.),
+                                Align2::RIGHT_TOP,
+                                plural_ru(counts.iter().sum::<u32>() as usize, "чат", "чата", "чатов"),
+                                FontId::proportional(11.),
+                                text_faint(),
+                            );
                             let max_c = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
                             let names = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
                             let base_y = r.bottom() - 30.0;
-                            let chart_top = r.top()+56.;
-                            for k in [0.,0.5] {p.hline(r.left()+16. ..=r.right()-16.,chart_top+k*(base_y-chart_top),Stroke::new(1.,mix(card(),text_strong(),0.06)));}
+                            let chart_top = r.top() + 56.;
+                            for k in [0., 0.5] {
+                                p.hline(
+                                    r.left() + 16. ..=r.right() - 16.,
+                                    chart_top + k * (base_y - chart_top),
+                                    Stroke::new(1., mix(card(), text_strong(), 0.06)),
+                                );
+                            }
                             let slot = (r.width() - 32.0) / 7.0;
                             for (i, c) in counts.iter().enumerate() {
                                 use chrono::Datelike;
-                                let wd=(today.weekday().num_days_from_monday() as usize+i+1)%7;
+                                let wd = (today.weekday().num_days_from_monday() as usize + i + 1) % 7;
                                 let bx = r.left() + 16.0 + slot * i as f32 + slot * 0.5;
-                                let bh = ((base_y - chart_top) * (*c as f32 / max_c)).max(if *c > 0 { 4.0 } else { 2.0 });
+                                let bh = ((base_y - chart_top) * (*c as f32 / max_c)).max(if *c > 0 {
+                                    4.0
+                                } else {
+                                    2.0
+                                });
                                 let br = egui::Rect::from_min_max(
                                     egui::pos2(bx - slot * 0.26, base_y - bh),
                                     egui::pos2(bx + slot * 0.26, base_y),
@@ -4646,140 +4576,12 @@ impl App {
                             );
 
                             // Context summary card
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2(right_w, card_h),
-                                Sense::hover(),
-                            );
+                            let (r, _) = ui.allocate_exact_size(egui::vec2(right_w, card_h), Sense::hover());
                             let p = ui.painter().clone();
                             p.rect_filled(r, 14.0, card());
-                            p.rect_stroke(
-                                r,
-                                14.0,
-                                Stroke::new(1.0, border()),
-                                egui::StrokeKind::Inside,
-                            );
-                            p.text(
-                                egui::pos2(r.left() + 16.0, r.top() + 14.0),
-                                Align2::LEFT_TOP,
-                                "Контекст текущего чата",
-                                font_semibold(12.5),
-                                text_strong(),
-                            );
-                            if let Some(c) = &self.context {
-                                let pct = if c.limit > 0 {
-                                    (c.measured as f32 / c.limit as f32).clamp(0.0, 1.0)
-                                } else {
-                                    0.0
-                                };
-                                p.text(
-                                    egui::pos2(r.left() + 16.0, r.top() + 40.0),
-                                    Align2::LEFT_TOP,
-                                    ctx_text.clone(),
-                                    font_semibold(17.0),
-                                    accent(),
-                                );
-                                let bar = egui::Rect::from_min_size(
-                                    egui::pos2(r.left() + 16.0, r.top() + 68.0),
-                                    egui::vec2(r.width() - 32.0, 6.0),
-                                );
-                                p.rect_filled(bar, 3.0, track());
-                                if pct > 0.01 {
-                                    p.rect_filled(
-                                        egui::Rect::from_min_size(
-                                            bar.min,
-                                            egui::vec2(bar.width() * pct, bar.height()),
-                                        ),
-                                        3.0,
-                                        accent(),
-                                    );
-                                }
-                                let bounds=egui::Rect::from_min_size(r.min+egui::vec2(16.,84.),egui::vec2(r.width()-32.,18.));
-                                workspace::line(&p,bounds,&format!("Модель: {}",c.model_label),FontId::proportional(11.),text_muted());
-                                let mut top: Vec<(&Bucket, u64)> = c
-                                    .buckets
-                                    .iter()
-                                    .map(|b| (b, b.est_tok))
-                                    .collect();
-                                top.sort_by(|a, b| b.1.cmp(&a.1));
-                                let mut by = r.top() + 106.0;
-                                for (b, tok) in top.iter().take(3) {
-                                    let (blabel, _, col) = cat_meta(&b.id);
-                                    p.circle_filled(
-                                        egui::pos2(r.left() + 20.0, by + 6.0),
-                                        3.0,
-                                        col,
-                                    );
-                                    let mut job = egui::text::LayoutJob::simple_singleline(
-                                        blabel.to_string(),
-                                        FontId::proportional(10.8),
-                                        text_muted(),
-                                    );
-                                    job.wrap = egui::text::TextWrapping::truncate_at_width(
-                                        (r.width() - 100.0).max(40.0),
-                                    );
-                                    job.wrap.max_rows = 1;
-                                    let g = p.layout_job(job);
-                                    p.galley(egui::pos2(r.left() + 28.0, by), g, text_muted());
-                                    p.text(
-                                        egui::pos2(r.right() - 16.0, by + 6.0),
-                                        Align2::RIGHT_CENTER,
-                                        fmt_short(*tok),
-                                        FontId::proportional(10.2),
-                                        meta_gray(),
-                                    );
-                                    by += 20.0;
-                                }
-                            } else {
-                                p.text(
-                                    egui::pos2(r.left() + 16.0, r.top() + 44.0),
-                                    Align2::LEFT_TOP,
-                                    "Нет данных о контексте.",
-                                    FontId::proportional(11.5),
-                                    text_muted(),
-                                );
-                                p.text(
-                                    egui::pos2(r.left() + 16.0, r.top() + 64.0),
-                                    Align2::LEFT_TOP,
-                                    "Откройте чат или начните новый — здесь появится\nзаполнение контекста и крупнейшие категории.",
-                                    FontId::proportional(10.5),
-                                    text_faint(),
-                                );
-                            }
-                            let br = egui::Rect::from_min_size(
-                                egui::pos2(r.right() - 16.0 - 126.0, r.bottom() - 38.0),
-                                egui::vec2(126.0, 26.0),
-                            );
-                            let bresp = ui.interact(br, ui.id().with("usage_open_ctx"), Sense::click());
-                            p.rect_filled(
-                                br,
-                                8.0,
-                                if bresp.hovered() { mix(card2(), accent(), 0.22) } else { card2() },
-                            );
-                            p.rect_stroke(
-                                br,
-                                8.0,
-                                Stroke::new(1.0, mix(border(), accent(), 0.3)),
-                                egui::StrokeKind::Inside,
-                            );
-                            let bg = p.layout_no_wrap(
-                                "Открыть контекст".to_string(),
-                                font_semibold(10.0),
-                                text_strong(),
-                            );
-                            p.galley(
-                                egui::pos2(
-                                    br.center().x - bg.size().x * 0.5,
-                                    br.center().y - bg.size().y * 0.5,
-                                ),
-                                bg,
-                                text_strong(),
-                            );
-                            if bresp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                open_ctx = true;
-                            }
+                            p.rect_stroke(r, 14.0, Stroke::new(1.0, border()), egui::StrokeKind::Inside);
+                            open_ctx =
+                                inspector::summary(ui, r, self.context.as_ref(), self.current_sid.is_some());
                         });
 
                         // ---- Recent chats ----
@@ -4805,10 +4607,20 @@ impl App {
                         }
                         for s in &recent {
                             let (r, resp) = ui.allocate_exact_size(egui::vec2(col_w, 38.0), Sense::click());
-                            let resp=resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if resp.clicked(){open_session=Some(s.id.clone());}
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.clicked() {
+                                open_session = Some(s.id.clone());
+                            }
                             let p = ui.painter().clone();
-                            p.rect_filled(r, 10.0, if resp.hovered() { card() } else { mix(bg(), card(), 0.5) });
+                            p.rect_filled(
+                                r,
+                                10.0,
+                                if resp.hovered() {
+                                    card()
+                                } else {
+                                    mix(bg(), card(), 0.5)
+                                },
+                            );
                             let dotc = match s.outcome.as_str() {
                                 "failed" => danger(),
                                 "succeeded" => success(),
@@ -4825,10 +4637,15 @@ impl App {
                                 FontId::proportional(12.0),
                                 text_strong(),
                             );
-                            job.wrap = egui::text::TextWrapping::truncate_at_width((r.width() - 120.0).max(60.0));
+                            job.wrap =
+                                egui::text::TextWrapping::truncate_at_width((r.width() - 120.0).max(60.0));
                             job.wrap.max_rows = 1;
                             let g = p.layout_job(job);
-                            p.galley(egui::pos2(r.left() + 28.0, r.center().y - g.size().y * 0.5), g, text_strong());
+                            p.galley(
+                                egui::pos2(r.left() + 28.0, r.center().y - g.size().y * 0.5),
+                                g,
+                                text_strong(),
+                            );
                             if let Some(date) = fmt_session_date(s.updated) {
                                 p.text(
                                     egui::pos2(r.right() - 14.0, r.center().y),
@@ -4856,7 +4673,6 @@ impl App {
             if !self.context_open {
                 self.toggle_context();
             }
-            self.play_sfx(crate::sound::Sfx::Open);
         }
     }
 
@@ -5165,17 +4981,18 @@ impl App {
                 } else {
                     0.0
                 };
-                let pct_txt = d
-                    .usage_pct
-                    .map(|p| format!("{p}%"))
-                    .unwrap_or_else(|| format!("{:.0}%", f * 100.0));
+                let pct_txt = inspector::percent(d.measured, d.limit);
                 (
                     f,
                     fmt_short(d.measured),
                     format!(
-                        "Контекст: {} / {} ({}) · Кеш {:.1}%",
-                        fmt_short(d.measured),
-                        fmt_short(d.limit),
+                        "Контекст: {} из {} токенов ({})\nИз кэша: {:.1}% · Открыть подробности",
+                        fmt_group(d.measured),
+                        if d.limit_is_estimate {
+                            format!("≈ {}", fmt_group(d.limit))
+                        } else {
+                            fmt_group(d.limit)
+                        },
                         pct_txt,
                         d.sess_cache_pct
                     ),
@@ -5186,13 +5003,29 @@ impl App {
         } else {
             (0.0, "—".to_string(), "Контекст загружается…".to_string())
         };
-        let ring_resp = ui.interact(ring_rect, ui.id().with("card_ring_btn"), Sense::click());
-        if ring_resp.hovered() || self.context_open {
+        let tip = if self.context_failed {
+            "Не удалось обновить контекст. Нажмите, чтобы повторить.".to_owned()
+        } else {
+            tip
+        };
+        let ring_resp = ui.interact(ring_rect, ui.scope_id().with("card_ring_btn"), Sense::click());
+        if ring_resp.hovered() || ring_resp.has_focus() || self.context_open {
             p.rect_filled(ring_rect, 6.0, hover_overlay());
         }
         let ring_c = egui::pos2(ring_rect.left() + 16.0, cy);
         let radius = 6.25_f32;
-        p.circle_stroke(ring_c, radius, Stroke::new(1.5, border()));
+        p.circle_stroke(
+            ring_c,
+            radius,
+            Stroke::new(
+                1.6,
+                if self.context_failed {
+                    warning()
+                } else {
+                    border_strong()
+                },
+            ),
+        );
         if frac > 0.0 {
             let col = if frac > 0.9 { danger() } else { accent() };
             let steps = ((frac * 36.0).ceil() as usize).max(3);
@@ -5206,15 +5039,17 @@ impl App {
             );
             p.add(egui::Shape::line(pts, Stroke::new(1.5, col)));
         }
-        p.text(
-            egui::pos2(ring_rect.left() + 30.5, cy),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::new(13.0, FontFamily::Proportional),
-            if ring_resp.hovered() {
+        let mut text_rect = ring_rect;
+        text_rect.min.x += 30.;
+        workspace::line(
+            &p,
+            text_rect,
+            &label,
+            FontId::proportional(12.5),
+            if ring_resp.hovered() || self.context_open {
                 text_strong()
             } else {
-                text_faint()
+                text_muted()
             },
         );
         if ring_resp
@@ -5240,14 +5075,14 @@ impl App {
                 }
                 if self.context_open && !self.work.focus {
                     let resp = egui::Panel::right("drx_context_drawer")
-                        .exact_size(420.0_f32.min(ui.available_width() * 0.46))
+                        .exact_size((ui.available_width() * 0.40).clamp(332., 400.))
                         .show_separator_line(false)
                         .resizable(false)
                         .frame(egui::Frame::NONE.fill(bg()).inner_margin(egui::Margin {
-                            left: 18,
-                            right: 16,
-                            top: 4,
-                            bottom: 14,
+                            left: 20,
+                            right: 20,
+                            top: 8,
+                            bottom: 12,
                         }))
                         .show(ui, |ui| {
                             self.render_context_drawer(ui);
@@ -5641,7 +5476,7 @@ impl App {
     fn render_composer(&mut self, ui: &mut egui::Ui) {
         let full_w = ui.available_width();
         let landing = self.turns.is_empty() && !self.busy;
-        let col_w = (full_w - 56.0).clamp(220.0, if landing { 680. } else { 760. });
+        let col_w = (full_w - 48.0).clamp(220.0, if landing { 680. } else { 760. });
         let x_off = ((full_w - col_w) * 0.5).max(0.0);
         let te_id = egui::Id::new("drx_composer_input").with(&self.current_sid);
         let focused = ui.memory(|m| m.has_focus(te_id));
@@ -6053,114 +5888,6 @@ impl App {
     // Context drawer (opened by the token ring / PanelRight button)
     // -----------------------------------------------------------------------
 
-    fn render_context_drawer(&mut self, ui: &mut egui::Ui) {
-        let w = ui.available_width().max(240.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui.add(egui::Label::new(semi_inline("Контекст", 17.0, text_strong())));
-            if let Some(d) = &self.context {
-                if !d.model_label.is_empty() {
-                    let mut job = egui::text::LayoutJob::simple_singleline(
-                        format!("· {}", d.model_label),
-                        FontId::new(12.0, FontFamily::Proportional),
-                        text_faint(),
-                    );
-                    job.wrap = egui::text::TextWrapping::truncate_at_width((w * 0.34).max(60.0));
-                    job.wrap.max_rows = 1;
-                    ui.add(egui::Label::new(job));
-                }
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if icon_button(ui, Icon::Close, text_muted(), 28.0, card())
-                    .on_hover_text("Закрыть")
-                    .clicked()
-                {
-                    self.context_open = false;
-                }
-                let raw = ui.add(
-                    egui::Button::new(RichText::new("Raw").size(12.0).color(if self.context_raw {
-                        on_accent()
-                    } else {
-                        text_muted()
-                    }))
-                    .fill(if self.context_raw { accent() } else { Color32::TRANSPARENT })
-                    .stroke(if self.context_raw {
-                        Stroke::NONE
-                    } else {
-                        Stroke::new(1.0, border_strong())
-                    })
-                    .corner_radius(8)
-                    .min_size(egui::vec2(44.0, 26.0)),
-                );
-                if raw.on_hover_text("Сырые числа контекста по шагам").clicked() {
-                    self.context_raw = !self.context_raw;
-                }
-                let refresh = ui.add(
-                    egui::Button::new(RichText::new("Обновить").size(12.0).color(text_muted()))
-                        .fill(Color32::TRANSPARENT)
-                        .stroke(Stroke::new(1.0, border_strong()))
-                        .corner_radius(8)
-                        .min_size(egui::vec2(72.0, 26.0)),
-                );
-                if refresh.clicked() {
-                    self.context_loading = self.current_sid.is_some();
-                    self.send(Cmd::LoadContext {
-                        sid: self.current_sid.clone(),
-                    });
-                }
-                if self.context_loading {
-                    ui.add(egui::Spinner::new().size(13.0));
-                }
-            });
-        });
-        ui.add_space(8.0);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(w, 1.0), Sense::hover());
-        ui.painter().rect_filled(r, 0, border());
-        ui.add_space(8.0);
-
-        let sid = self.current_sid.clone();
-        let mut data_opt = self.context.take();
-        let matches = data_opt
-            .as_ref()
-            .map(|d| sid.as_deref() == Some(d.sid.as_str()))
-            .unwrap_or(false);
-        if matches {
-            let data = data_opt.take().unwrap();
-            egui::ScrollArea::vertical()
-                .id_salt("context_scroll")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let cw = (ui.available_width() - 10.0).max(200.0);
-                    ui.set_width(cw);
-                    if self.context_raw {
-                        render_context_raw(ui, &data);
-                    } else {
-                        self.render_context_body(ui, &data);
-                    }
-                });
-            self.context = Some(data);
-        } else {
-            ui.add_space(30.0);
-            ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new(if sid.is_some() {
-                        if self.context_loading {
-                            "Собираю разбивку контекста…"
-                        } else {
-                            "Нажмите «Обновить», чтобы увидеть разбивку контекста."
-                        }
-                    } else {
-                        "Сначала выберите чат."
-                    })
-                    .size(13.0)
-                    .color(text_muted()),
-                );
-            });
-            self.context = data_opt;
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Left sessions drawer (hamburger / search / clock)
     // -----------------------------------------------------------------------
@@ -6403,527 +6130,6 @@ impl App {
         }
     }
 
-    fn render_context_body(&mut self, ui: &mut egui::Ui, data: &ContextData) {
-        let width = ui.available_width().max(300.0);
-        let used = data.measured.max(1);
-        let pct_text = data
-            .usage_pct
-            .map(|p| format!("{p}%"))
-            .unwrap_or_else(|| "0%".to_string());
-        let over_limit = data.usage_pct.map(|p| p > 100).unwrap_or(false);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(pct_text)
-                    .size(27.0)
-                    .strong()
-                    .color(if over_limit { danger() } else { text_strong() }),
-            );
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(format!(
-                    "·  {} / {}  ·  Кеш {:.2}%",
-                    fmt_short(data.measured),
-                    fmt_short(data.limit),
-                    data.sess_cache_pct
-                ))
-                .size(13.5)
-                .color(text_muted()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if data.is_estimate_only {
-                    ui.label(
-                        RichText::new("оценка")
-                            .size(11.0)
-                            .color(warning()),
-                    );
-                }
-                ui.label(
-                    RichText::new(format!("шагов: {}", data.steps.len()))
-                        .size(11.0)
-                        .color(text_faint()),
-                );
-            });
-        });
-        ui.add_space(6.0);
-
-        // Context bar: stacked categories proportional to the context limit.
-        let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(width, 10.0), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(bar_rect, 5, track());
-        let mut x = bar_rect.left();
-        let limit = data.limit.max(1) as f32;
-        for b in &data.buckets {
-            let w = (b.tokens as f32 / limit) * bar_rect.width();
-            if w <= 0.2 {
-                continue;
-            }
-            let r = egui::Rect::from_min_size(egui::pos2(x, bar_rect.top()), egui::vec2(w, bar_rect.height()));
-            let rr = r.intersect(bar_rect);
-            if rr.width() > 0.1 {
-                p.rect_filled(rr, 0, cat_color(&b.id));
-                x += w;
-            }
-            if x >= bar_rect.right() {
-                break;
-            }
-        }
-        if let Some(trigger) = data.compaction_trigger {
-            let t = (trigger as f32 / limit).clamp(0.0, 1.0);
-            let tx = bar_rect.left() + t * bar_rect.width();
-            p.line_segment(
-                [egui::pos2(tx, bar_rect.top() - 3.0), egui::pos2(tx, bar_rect.bottom() + 3.0)],
-                Stroke::new(1.5, text_muted()),
-            );
-        }
-        ui.add_space(6.0);
-
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("Использовано контекста")
-                    .size(12.5)
-                    .color(text_muted()),
-            );
-            let last_step_pct = data
-                .steps
-                .last()
-                .map(|s| s.cache_pct)
-                .unwrap_or(data.cache_pct);
-            ui.label(
-                RichText::new(format!(
-                    "· промпт {} ток. · кеш последнего шага {}% · прочитано из кеша за сессию {}",
-                    fmt_short(data.measured),
-                    last_step_pct,
-                    fmt_short(data.cache_read)
-                ))
-                .size(11.5)
-                .color(text_faint()),
-            );
-        });
-        ui.add_space(6.0);
-
-        // Proportional map: top 4 categories as large tiles, the rest compact.
-        let top_n = data.buckets.len().min(4);
-        let gap = 8.0f32;
-        if top_n > 0 {
-            let top = &data.buckets[..top_n];
-            let total_share: f32 = top.iter().map(|b| b.share_used as f32).sum::<f32>().max(0.01);
-            let avail = (width - gap * (top_n as f32 - 1.0) - 4.0).max(120.0);
-            let mut widths: Vec<f32> = top
-                .iter()
-                .map(|b| ((b.share_used as f32 / total_share) * avail).max(104.0))
-                .collect();
-            let sum: f32 = widths.iter().sum();
-            if sum > avail {
-                let k = avail / sum;
-                for w in &mut widths {
-                    *w = (*w * k).max(76.0);
-                }
-            }
-            ui.horizontal_wrapped(|ui| {
-                for (i, b) in top.iter().enumerate() {
-                    let w = widths[i];
-                    let color = cat_color(&b.id);
-                    let (label, _, _) = cat_meta(&b.id);
-                    let pct = (b.share_used * 100.0).round() as u32;
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(w, 92.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            egui::Frame::NONE
-                                .fill(mix(bg(), color, 0.16))
-                                .stroke(Stroke::new(1.0, mix(border(), color, 0.35)))
-                                .corner_radius(10)
-                                .inner_margin(egui::Margin::same(11))
-                                .show(ui, |ui| {
-                                    ui.set_min_size(egui::vec2((w - 24.0).max(60.0), 68.0));
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new("●").size(11.0).color(color));
-                                        let short = if w < 150.0 {
-                                            cat_meta(&b.id).1
-                                        } else {
-                                            label
-                                        };
-                                        ui.label(
-                                            RichText::new(short).size(12.0).color(text_muted()),
-                                        );
-                                    });
-                                    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(format!("{pct}%"))
-                                                    .size(21.0)
-                                                    .strong()
-                                                    .color(text_strong()),
-                                            );
-                                            ui.add_space(2.0);
-                                            ui.label(
-                                                RichText::new(fmt_short(b.tokens))
-                                                    .size(12.0)
-                                                    .color(text_muted()),
-                                            );
-                                        });
-                                    });
-                                });
-                        },
-                    );
-                }
-            });
-            if data.buckets.len() > top_n {
-                ui.add_space(4.0);
-                ui.horizontal_wrapped(|ui| {
-                    for b in data.buckets.iter().skip(top_n) {
-                        let color = cat_color(&b.id);
-                        let (_, short, _) = cat_meta(&b.id);
-                        let pct = (b.share_used * 100.0 * 10.0).round() / 10.0;
-                        let pct_text = if pct > 0.0 && pct < 0.1 {
-                            "<0.1%".to_string()
-                        } else if pct < 1.0 {
-                            format!("{:.1}%", pct)
-                        } else {
-                            format!("{}%", pct.round() as u32)
-                        };
-                        egui::Frame::NONE
-                            .fill(mix(bg(), color, 0.12))
-                            .stroke(Stroke::new(1.0, mix(border(), color, 0.28)))
-                            .corner_radius(8)
-                            .inner_margin(egui::Margin::symmetric(10, 7))
-                            .show(ui, |ui| {
-                                ui.set_min_width(100.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("●").size(10.0).color(color));
-                                    ui.label(
-                                        RichText::new(short).size(11.5).color(text_muted()),
-                                    );
-                                });
-                                ui.label(
-                                    RichText::new(format!("{pct_text} · {}", fmt_short(b.tokens)))
-                                        .size(11.5)
-                                        .color(text_strong()),
-                                );
-                            });
-                    }
-                });
-            }
-        } else {
-            ui.label(RichText::new("В контексте пока нет сообщений.").size(12.5).color(text_faint()));
-        }
-        if !data.reconcile_note.is_empty() {
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(data.reconcile_note.clone())
-                    .size(11.5)
-                    .color(text_faint()),
-            );
-        }
-
-        // Growth over time chart.
-        ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Добавлено со временем").size(13.0).strong().color(text_strong()));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new("Оценка шагов").size(11.0).color(text_faint()));
-            });
-        });
-        ui.add_space(4.0);
-        self.render_growth_chart(ui, data, width);
-
-        // Session categories.
-        ui.add_space(16.0);
-        let session_buckets: Vec<Bucket> = data
-            .buckets
-            .iter()
-            .filter(|b| !is_settings_cat(&b.id))
-            .cloned()
-            .collect();
-        let settings_buckets: Vec<Bucket> = data
-            .buckets
-            .iter()
-            .filter(|b| is_settings_cat(&b.id))
-            .cloned()
-            .collect();
-        let session_total: u64 = session_buckets.iter().map(|b| b.tokens).sum();
-        let settings_total: u64 = settings_buckets.iter().map(|b| b.tokens).sum();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Сессия").size(13.0).strong().color(text_strong()));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(fmt_short(session_total)).size(12.0).color(text_faint()));
-            });
-        });
-        ui.add_space(4.0);
-        egui::Frame::NONE
-            .fill(card())
-            .stroke(Stroke::new(1.0, border()))
-            .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(12, 6))
-            .show(ui, |ui| {
-                ui.set_min_width((width - 28.0).max(100.0));
-                if session_buckets.is_empty() {
-                    ui.label(RichText::new("Нет данных по сессии.").size(12.5).color(text_faint()));
-                } else {
-                    self.render_ledger_rows(ui, &session_buckets, used);
-                }
-            });
-
-        // Settings & rules.
-        ui.add_space(16.0);
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Настройки и правила")
-                    .size(13.0)
-                    .strong()
-                    .color(text_strong()),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(fmt_short(settings_total)).size(12.0).color(text_faint()));
-            });
-        });
-        ui.add_space(4.0);
-        egui::Frame::NONE
-            .fill(card())
-            .stroke(Stroke::new(1.0, border()))
-            .corner_radius(10)
-            .inner_margin(egui::Margin::symmetric(12, 6))
-            .show(ui, |ui| {
-                ui.set_min_width((width - 28.0).max(100.0));
-                if settings_buckets.is_empty() {
-                    ui.label(RichText::new("Нет данных.").size(12.5).color(text_faint()));
-                } else {
-                    self.render_ledger_rows(ui, &settings_buckets, used);
-                }
-            });
-
-        ui.add_space(14.0);
-        ui.label(
-            RichText::new(
-                "Разбивка считается по активному контексту чата (после последнего сжатия) и сверяется с фактическим размером промпта последнего шага. Движок DR1XXCode пока не отдаёт точную серверную разбивку /context/usage, поэтому системный промпт и каталог инструментов оцениваются как остаток.",
-            )
-            .size(11.0)
-            .color(text_faint()),
-        );
-        ui.add_space(12.0);
-    }
-
-    fn render_growth_chart(&mut self, ui: &mut egui::Ui, data: &ContextData, width: f32) {
-        let height = 142.0f32;
-        let (rect, _resp) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
-        let bg_rect = egui::Rect::from_min_size(rect.min, egui::vec2(width, 116.0));
-        ui.painter().rect_filled(bg_rect, 10, card());
-        ui.painter().rect_stroke(
-            bg_rect,
-            10,
-            Stroke::new(1.0, border()),
-            egui::StrokeKind::Inside,
-        );
-        let chart = bg_rect.shrink2(egui::vec2(12.0, 20.0));
-        let steps = &data.steps;
-        if steps.is_empty() {
-            ui.painter().text(
-                chart.center(),
-                Align2::CENTER_CENTER,
-                "Пока нет шагов с токенами",
-                FontId::proportional(12.0),
-                text_faint(),
-            );
-            return;
-        }
-        let max_delta = steps.iter().map(|s| s.delta).max().unwrap_or(1).max(1);
-        let n = steps.len();
-        let gap = if n > 45 { 1.0 } else { 2.0 };
-        let step_w = (chart.width() - gap * (n as f32 - 1.0)) / n as f32;
-        let bar_w = step_w.max(2.0);
-        let mut peak_idx = 0usize;
-        for (i, s) in steps.iter().enumerate() {
-            if s.delta >= steps[peak_idx].delta {
-                peak_idx = i;
-            }
-        }
-        // Baseline
-        let base_y = chart.bottom();
-        ui.painter().line_segment(
-            [egui::pos2(chart.left(), base_y), egui::pos2(chart.right(), base_y)],
-            Stroke::new(1.0, border()),
-        );
-        for (i, s) in steps.iter().enumerate() {
-            let frac = (s.delta as f32 / max_delta as f32).clamp(0.0, 1.0);
-            let h = (frac * (chart.height() - 6.0)).max(2.0);
-            let x = chart.left() + i as f32 * (bar_w + gap);
-            let r = egui::Rect::from_min_size(
-                egui::pos2(x, base_y - h),
-                egui::vec2(bar_w, h),
-            );
-            let color = cat_color(&s.primary_cat);
-            ui.painter().rect_filled(r, 2, if i == peak_idx { color } else { mix(card(), color, 0.80) });
-            // hover interaction per bar
-            let resp = ui.interact(
-                r.expand2(egui::vec2(gap * 0.5, 0.0)),
-                ui.id().with(("growth-bar", i, s.index)),
-                Sense::hover(),
-            );
-            if resp.hovered() {
-                let (label, _, _) = cat_meta(&s.primary_cat);
-                ui.painter().text(
-                    egui::pos2((x + bar_w * 0.5).clamp(chart.left() + 80.0, chart.right() - 80.0), bg_rect.top() + 8.0),
-                    Align2::CENTER_CENTER,
-                    format!(
-                        "#{}  +{}  ·  промпт {}  ·  кеш {}%  ·  {}",
-                        s.index,
-                        fmt_short(s.delta),
-                        fmt_short(s.prompt),
-                        s.cache_pct,
-                        label
-                    ),
-                    FontId::proportional(11.0),
-                    text_strong(),
-                );
-            }
-        }
-        // Peak label
-        let peak_bar_x = chart.left() + peak_idx as f32 * (bar_w + gap) + bar_w * 0.5;
-        let peak_text = format!("пик +{}", fmt_short(steps[peak_idx].delta));
-        let px = peak_bar_x.clamp(chart.left() + 44.0, chart.right() - 44.0);
-        ui.painter().text(
-            egui::pos2(px, bg_rect.top() + 8.0),
-            Align2::CENTER_CENTER,
-            peak_text,
-            FontId::proportional(11.0),
-            text_muted(),
-        );
-        // X labels under the chart
-        let first = &steps[0];
-        let last = steps.last().unwrap();
-        let y = bg_rect.bottom() + 14.0;
-        ui.painter().text(
-            egui::pos2(rect.left() + 4.0, y),
-            Align2::LEFT_CENTER,
-            format!("#{} · {}", first.index, fmt_short(first.delta)),
-            FontId::proportional(11.0),
-            text_faint(),
-        );
-        ui.painter().text(
-            egui::pos2(rect.right() - 4.0, y),
-            Align2::RIGHT_CENTER,
-            format!("#{} · {}", last.index, fmt_short(last.prompt)),
-            FontId::proportional(11.0),
-            text_faint(),
-        );
-    }
-
-    fn render_ledger_rows(&mut self, ui: &mut egui::Ui, buckets: &[Bucket], used: u64) {
-        let max_share = buckets
-            .iter()
-            .map(|b| b.share_used)
-            .fold(0.0f64, f64::max)
-            .max(0.0001);
-        let row_width = ui.available_width().max(200.0);
-        let label_w = (row_width - 226.0).clamp(64.0, 168.0);
-        for b in buckets {
-            let (label, _, color) = cat_meta(&b.id);
-            let pct = b.share_used * 100.0;
-            let pct_text = if pct > 0.0 && pct < 0.1 {
-                "<0.1%".to_string()
-            } else if pct < 1.0 {
-                format!("{:.1}%", pct)
-            } else {
-                format!("{}%", pct.round() as u32)
-            };
-            let has_items = !b.items.is_empty();
-            let lkey = format!("{}:{}", if is_settings_cat(&b.id) { "s" } else { "m" }, b.id);
-            let open = self.ledger_open.contains(&lkey);
-            let resp = ui.allocate_ui_with_layout(
-                egui::vec2(row_width, 34.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    if has_items {
-                        let arrow = if open { "-" } else { "+" };
-                        if ui
-                            .add(egui::Button::new(RichText::new(arrow).size(13.0).strong().color(text_faint())).frame(false))
-                            .clicked()
-                        {
-                            if open {
-                                self.ledger_open.remove(&lkey);
-                            } else {
-                                self.ledger_open.insert(lkey.clone());
-                            }
-                        }
-                    } else {
-                        ui.add_space(18.0);
-                    }
-                    ui.label(RichText::new("●").size(11.0).color(color));
-                    ui.add_space(2.0);
-                    ui.add_sized(
-                        [label_w, 20.0],
-                        egui::Label::new(RichText::new(label).size(13.0).color(text_strong())).truncate(),
-                    );
-                    if let Some(detail) = &b.detail {
-                        if label_w >= 150.0 && row_width >= 500.0 {
-                            ui.label(RichText::new(detail).size(11.0).color(text_faint()));
-                        }
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.add_sized(
-                            [42.0, 20.0],
-                            egui::Label::new(
-                                RichText::new(pct_text.clone())
-                                    .size(12.0)
-                                    .color(text_muted()),
-                            )
-                            .truncate(),
-                        );
-                        ui.add_sized(
-                            [48.0, 20.0],
-                            egui::Label::new(
-                                RichText::new(fmt_short(b.tokens))
-                                    .size(12.5)
-                                    .strong()
-                                    .color(text_strong()),
-                            )
-                            .truncate(),
-                        );
-                        ui.add_space(2.0);
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(62.0, 6.0), Sense::hover());
-                        ui.painter().rect_filled(rect, 3, track());
-                        let frac = (b.share_used / max_share).clamp(0.0, 1.0) as f32;
-                        let w = (rect.width() * frac).max(2.0);
-                        let fill = egui::Rect::from_min_size(rect.min, egui::vec2(w, rect.height()));
-                        ui.painter().rect_filled(fill, 3, color);
-                    });
-                },
-            );
-            let _ = resp;
-            let _ = used;
-            if open && has_items {
-                for it in b.items.iter().take(8) {
-                    ui.horizontal(|ui| {
-                        ui.add_space(30.0);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(it.label.clone())
-                                    .size(11.5)
-                                    .color(text_faint()),
-                            )
-                            .truncate(),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(fmt_short(it.tokens))
-                                    .size(11.5)
-                                    .color(text_faint()),
-                            );
-                        });
-                    });
-                }
-                ui.add_space(4.0);
-            }
-            ui.separator();
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // WARP modal (WARP Direct + WARP Direct V2)
-    // -----------------------------------------------------------------------
-
     // -----------------------------------------------------------------------
     // Model picker (command-palette modal)
     // -----------------------------------------------------------------------
@@ -7037,7 +6243,7 @@ fn provider_field(
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
                 ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha((132.0 * e) as u8));
+                    .rect_filled(rect, 0.0, Color32::from_black_alpha((if is_light() { 72. } else { 116. } * e) as u8));
                 if resp.clicked() && !self.provider_busy {
                     close = true;
                 }
@@ -7546,7 +6752,7 @@ fn provider_field(
 
     fn render_model_picker(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
-        let modal_w = 620.0_f32;
+        let modal_w = 640.0_f32.min(screen.width() - 48.);
         // Fit the dialog to its content (capped at 584): short lists no longer
         // leave a tall empty slab under the last row.
         let modal_h = {
@@ -7563,21 +6769,16 @@ fn provider_field(
                 for e in &entries {
                     match e {
                         PickerEntry::Header(_) => content_h += 38.5,
-                        PickerEntry::Row { .. } => content_h += 34.0,
+                        PickerEntry::Row { .. } => content_h += 38.0,
                     }
                 }
-                (content_h + 58.0).clamp(220.0, 584.0)
+                (content_h + 72.).clamp(220., (screen.height() - 80.).clamp(220., 568.))
             }
         };
         let modal_x = (screen.center().x - modal_w * 0.5).max(8.0);
         let pick_e = ease_out_cubic(self.picker_anim);
-        let modal_y =
-            48.0_f32.min((screen.bottom() - modal_h - 8.0).max(8.0)) + (1.0 - pick_e) * 12.0;
-        let modal_rect = egui::Rect::from_min_size(
-            egui::pos2(modal_x, modal_y),
-            egui::vec2(modal_w, modal_h),
-        );
-
+        let modal_y = ((screen.height() - modal_h) * 0.42).clamp(16., 96.) + (1.0 - pick_e) * 5.;
+        let modal_rect = egui::Rect::from_min_size(egui::pos2(modal_x, modal_y), egui::vec2(modal_w, modal_h));
 
         let col_bg = bg();
         let col_border = border();
@@ -7587,7 +6788,6 @@ fn provider_field(
         let col_muted = text_muted();
         let col_icon = text_muted();
         let col_faint = text_faint();
-        let col_badge_border = border_strong();
         // The opening click must not hit a row or the backdrop.
         let armed = !self.model_just_opened;
         self.model_just_opened = false;
@@ -7599,8 +6799,11 @@ fn provider_field(
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha((122.0 * pick_e) as u8));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_black_alpha((if is_light() { 72. } else { 116. } * pick_e) as u8),
+                );
                 if armed && resp.clicked() {
                     dismiss = true;
                 }
@@ -7624,7 +6827,7 @@ fn provider_field(
                 ui.set_opacity(pick_e);
                 egui::Frame::NONE
                     .fill(col_bg)
-                    .stroke(Stroke::new(1.0, mix(col_border, accent(), 0.18)))
+                    .stroke(Stroke::new(1.0, col_border))
                     .corner_radius(16.0)
                     .shadow(popover_shadow())
                     .inner_margin(egui::Margin::ZERO)
@@ -7648,26 +6851,14 @@ fn provider_field(
                             )
                         });
 
-                        // ---- Header: search icon, input, "+" and sliders
-                        let header_cy = 20.0_f32;
-                        paint_icon(
-                            ui.painter(),
-                            at(24.0, header_cy),
-                            Icon::Search,
-                            col_icon,
-                        );
-                        let search_rect = egui::Rect::from_min_max(
-                            at(38.0, 4.0),
-                            at(574.0, 37.0),
-                        );
+                        // ---- Header: search icon, input, "+" and close
+                        let header_cy = 26.0_f32;
+                        paint_icon(ui.painter(), at(24.0, header_cy), Icon::Search, col_icon);
+                        let search_rect = egui::Rect::from_min_max(at(44., 8.), at(modal_w - 92., 44.));
                         let te = egui::TextEdit::singleline(&mut self.model_query)
                             .id(egui::Id::new("drx_picker_search"))
                             .frame(egui::Frame::NONE)
-                            .hint_text(
-                                egui::RichText::new("Поиск моделей")
-                                    .size(14.5)
-                                    .color(col_faint),
-                            )
+                            .hint_text(egui::RichText::new("Поиск моделей").size(14.5).color(col_faint))
                             .font(egui::FontId::new(14.5, egui::FontFamily::Proportional))
                             .text_color(col_text)
                             .desired_width(f32::INFINITY)
@@ -7680,36 +6871,25 @@ fn provider_field(
                         }
                         let query_changed = te_resp.changed();
 
-                        let plus_rect = egui::Rect::from_center_size(
-                            at(630.0, header_cy),
-                            egui::vec2(28.0, 28.0),
-                        );
-                        let sliders_rect = egui::Rect::from_center_size(
-                            at(658.0, header_cy),
-                            egui::vec2(28.0, 28.0),
-                        );
-                        let plus_resp = ui.interact(
-                            plus_rect,
-                            ui.id().with("drx_picker_plus"),
-                            Sense::click(),
-                        );
-                        let sliders_resp = ui.interact(
-                            sliders_rect,
-                            ui.id().with("drx_picker_sliders"),
-                            Sense::click(),
-                        );
+                        let plus_rect =
+                            egui::Rect::from_center_size(at(modal_w - 64., header_cy), egui::vec2(32.0, 32.0));
+                        let close_rect =
+                            egui::Rect::from_center_size(at(modal_w - 28., header_cy), egui::vec2(32.0, 32.0));
+                        let plus_resp = ui.interact(plus_rect, ui.id().with("drx_picker_plus"), Sense::click());
+                        let close_resp =
+                            ui.interact(close_rect, ui.id().with("drx_picker_close"), Sense::click());
                         {
                             let p = ui.painter();
-                            if plus_resp.hovered() {
+                            if plus_resp.hovered() || plus_resp.has_focus() {
                                 p.rect_filled(plus_rect, 6.0, col_active);
                             }
-                            if sliders_resp.hovered() {
-                                p.rect_filled(sliders_rect, 6.0, col_active);
+                            if close_resp.hovered() || close_resp.has_focus() {
+                                p.rect_filled(close_rect, 6.0, col_active);
                             }
-                            paint_icon(p, plus_rect.center(), Icon::Plus, col_icon);
-                            paint_icon(p, sliders_rect.center(), Icon::Close, col_icon);
+                            paint_icon(p, plus_rect.center(), Icon::Plus, accent());
+                            paint_icon(p, close_rect.center(), Icon::Close, col_icon);
                             p.line_segment(
-                                [at(-1.0, 40.5), at(modal_w - 1.0, 40.5)],
+                                [at(-1.0, 52.5), at(modal_w - 1.0, 52.5)],
                                 Stroke::new(1.0, col_sep),
                             );
                         }
@@ -7722,7 +6902,7 @@ fn provider_field(
                             open_provider = true;
                         }
                         if armed
-                            && sliders_resp
+                            && close_resp
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text("Закрыть")
                                 .clicked()
@@ -7740,17 +6920,12 @@ fn provider_field(
                         let row_keys: Vec<String> = entries
                             .iter()
                             .filter_map(|e| match e {
-                                PickerEntry::Row { idx, .. } => {
-                                    Some(model_key(&self.models[*idx]))
-                                }
+                                PickerEntry::Row { idx, .. } => Some(model_key(&self.models[*idx])),
                                 _ => None,
                             })
                             .collect();
-                        if query_changed
-                            || (!row_keys.is_empty() && !row_keys.contains(&self.model_active))
-                        {
-                            self.model_active =
-                                row_keys.first().cloned().unwrap_or_default();
+                        if query_changed || (!row_keys.is_empty() && !row_keys.contains(&self.model_active)) {
+                            self.model_active = row_keys.first().cloned().unwrap_or_default();
                             self.model_flyout = false;
                             self.model_flyout_idx = 0;
                             self.model_scroll_to = None;
@@ -7788,8 +6963,7 @@ fn provider_field(
                                     self.model_flyout_idx = (self.model_flyout_idx + 1) % total;
                                 }
                                 if k_up {
-                                    self.model_flyout_idx =
-                                        (self.model_flyout_idx + total - 1) % total;
+                                    self.model_flyout_idx = (self.model_flyout_idx + total - 1) % total;
                                 }
                                 if k_left {
                                     self.model_flyout = false;
@@ -7799,34 +6973,22 @@ fn provider_field(
                                         let var = if self.model_flyout_idx == 0 {
                                             None
                                         } else {
-                                            Some(
-                                                self.models[idx].variants
-                                                    [self.model_flyout_idx - 1]
-                                                    .clone(),
-                                            )
+                                            Some(self.models[idx].variants[self.model_flyout_idx - 1].clone())
                                         };
                                         after_select = Some((idx, Some(var)));
                                         after_close = true;
                                     } else {
-                                        after_toggle_fav =
-                                            Some(model_key(&self.models[idx]));
+                                        after_toggle_fav = Some(model_key(&self.models[idx]));
                                     }
                                 }
                             } else {
                                 self.model_flyout = false;
                             }
                         } else if !row_keys.is_empty() && !after_close {
-                            let cur = row_keys
-                                .iter()
-                                .position(|k| *k == self.model_active)
-                                .unwrap_or(0);
+                            let cur = row_keys.iter().position(|k| *k == self.model_active).unwrap_or(0);
                             if k_down || k_up {
                                 let n = row_keys.len();
-                                let next = if k_down {
-                                    (cur + 1) % n
-                                } else {
-                                    (cur + n - 1) % n
-                                };
+                                let next = if k_down { (cur + 1) % n } else { (cur + n - 1) % n };
                                 self.model_active = row_keys[next].clone();
                                 self.model_flyout = false;
                                 self.model_scroll_to = Some(self.model_active.clone());
@@ -7836,10 +6998,8 @@ fn provider_field(
                                     self.model_flyout_idx = 0;
                                     if idx == self.model_idx {
                                         if let Some(v) = self.current_variant() {
-                                            if let Some(pos) = self.models[idx]
-                                                .variants
-                                                .iter()
-                                                .position(|x| *x == v)
+                                            if let Some(pos) =
+                                                self.models[idx].variants.iter().position(|x| *x == v)
                                             {
                                                 self.model_flyout_idx = pos + 1;
                                             }
@@ -7855,10 +7015,8 @@ fn provider_field(
                         }
 
                         // ---- List (scrollable)
-                        let list_rect = egui::Rect::from_min_max(
-                            at(0.0, 41.5),
-                            at(modal_w - 2.0, modal_h - 2.0),
-                        );
+                        let list_rect =
+                            egui::Rect::from_min_max(at(0.0, 53.5), at(modal_w - 2.0, modal_h - 2.0));
                         let mut hovered_key: Option<String> = None;
                         let mut clicked_select: Option<usize> = None;
                         let mut clicked_variant: Option<usize> = None;
@@ -7874,10 +7032,8 @@ fn provider_field(
                                 ui.style_mut().spacing.scroll.bar_inner_margin = 3.0;
                                 ui.style_mut().spacing.scroll.bar_outer_margin = 3.0;
                                 ui.visuals_mut().widgets.inactive.bg_fill = col_active;
-                                ui.visuals_mut().widgets.hovered.bg_fill =
-                                    mix(col_active, col_text, 0.14);
-                                ui.visuals_mut().widgets.active.bg_fill =
-                                    mix(col_active, col_text, 0.24);
+                                ui.visuals_mut().widgets.hovered.bg_fill = mix(col_active, col_text, 0.14);
+                                ui.visuals_mut().widgets.active.bg_fill = mix(col_active, col_text, 0.24);
                                 egui::ScrollArea::vertical()
                                     .id_salt("drx_picker_scroll")
                                     .auto_shrink([false, false])
@@ -7904,8 +7060,7 @@ fn provider_field(
                                             let w = ui.available_width();
                                             ui.painter().galley(
                                                 egui::pos2(
-                                                    ui.min_rect().left()
-                                                        + (w - g.size().x) * 0.5,
+                                                    ui.min_rect().left() + (w - g.size().x) * 0.5,
                                                     ui.min_rect().top(),
                                                 ),
                                                 g,
@@ -7925,10 +7080,7 @@ fn provider_field(
                                                     let p = ui.painter();
                                                     let g = p.layout_no_wrap(
                                                         title.clone(),
-                                                        FontId::new(
-                                                            12.0,
-                                                            FontFamily::Proportional,
-                                                        ),
+                                                        FontId::new(12.0, FontFamily::Proportional),
                                                         col_muted,
                                                     );
                                                     p.galley(
@@ -7946,18 +7098,12 @@ fn provider_field(
                                                     let m = &self.models[*idx];
                                                     let key = model_key(m);
                                                     let (full_rect, _) = ui.allocate_exact_size(
-                                                        egui::vec2(ui.available_width(), 32.0),
+                                                        egui::vec2(ui.available_width(), 36.0),
                                                         Sense::hover(),
                                                     );
                                                     let row_rect = egui::Rect::from_min_size(
-                                                        egui::pos2(
-                                                            full_rect.left() + 6.0,
-                                                            full_rect.top(),
-                                                        ),
-                                                        egui::vec2(
-                                                            full_rect.width() - 12.0,
-                                                            32.0,
-                                                        ),
+                                                        egui::pos2(full_rect.left() + 6.0, full_rect.top()),
+                                                        egui::vec2(full_rect.width() - 12.0, 36.0),
                                                     );
                                                     let is_active = key == self.model_active;
                                                     let is_current = *idx == self.model_idx;
@@ -7972,15 +7118,11 @@ fn provider_field(
                                                         p.rect_filled(row_rect, 6.0, col_active);
                                                         ui.ctx().data_mut(|d| {
                                                             d.insert_temp(
-                                                                egui::Id::new(
-                                                                    "drx_picker_active_row_rect",
-                                                                ),
+                                                                egui::Id::new("drx_picker_active_row_rect"),
                                                                 row_rect,
                                                             );
                                                             d.insert_temp(
-                                                                egui::Id::new(
-                                                                    "drx_picker_active_row_key",
-                                                                ),
+                                                                egui::Id::new("drx_picker_active_row_key"),
                                                                 key.clone(),
                                                             );
                                                         });
@@ -7992,176 +7134,94 @@ fn provider_field(
                                                             col_text,
                                                         );
                                                     }
-                                                    // Variant control at the right of the active row.
-                                                    let variant_text = if is_current {
+                                                    let variant = if is_current {
                                                         self.current_variant()
                                                             .map(|v| capitalize(&v))
-                                                            .unwrap_or_else(|| "Стандарт".to_string())
+                                                            .unwrap_or_else(|| "Стандарт".into())
                                                     } else {
-                                                        "Стандарт".to_string()
+                                                        "Стандарт".into()
                                                     };
-                                                    let vg = p.layout_no_wrap(
-                                                        variant_text,
-                                                        FontId::new(
-                                                            13.0,
-                                                            FontFamily::Proportional,
-                                                        ),
-                                                        col_icon,
-                                                    );
-                                                    let vw = vg.size().x;
+                                                    let show_variant = is_active;
                                                     let variant_hit = egui::Rect::from_min_max(
-                                                        egui::pos2(
-                                                            row_rect.right() - 24.0 - vw - 8.0,
-                                                            row_rect.top(),
-                                                        ),
+                                                        row_rect.right_top() - egui::vec2(122., 0.),
                                                         row_rect.max,
                                                     );
-                                                    let right_reserve = if is_active {
-                                                        vw + 4.0 + 12.0 + 10.0
-                                                    } else {
-                                                        10.0
-                                                    };
-
-                                                    // Provider name (only in Favorites / Recent).
-                                                    let prov_g = if *show_provider {
-                                                        Some((
-                                                            p.layout_no_wrap(
-                                                                m.provider_name.clone(),
-                                                                FontId::new(
-                                                                    13.0,
-                                                                    FontFamily::Proportional,
-                                                                ),
-                                                                col_muted,
-                                                            ),
-                                                            col_muted,
-                                                        ))
-                                                    } else {
-                                                        None
-                                                    };
-                                                    // Badges (Free / Latest).
-                                                    let mut badges: Vec<(String, std::sync::Arc<egui::Galley>)> = Vec::new();
-                                                    if m.free && !m.name.to_lowercase().ends_with(" free") {
-                                                        badges.push((
-                                                            "Бесплатно".to_string(),
-                                                            p.layout_no_wrap(
-                                                                "Бесплатно".to_string(),
-                                                                FontId::new(
-                                                                    11.0,
-                                                                    FontFamily::Proportional,
-                                                                ),
-                                                                col_icon,
-                                                            ),
-                                                        ));
-                                                    }
-                                                    if m.latest {
-                                                        badges.push((
-                                                            "Новая".to_string(),
-                                                            p.layout_no_wrap(
-                                                                "Новая".to_string(),
-                                                                FontId::new(
-                                                                    11.0,
-                                                                    FontFamily::Proportional,
-                                                                ),
-                                                                col_icon,
-                                                            ),
-                                                        ));
-                                                    }
-                                                    let badges_w: f32 = badges
-                                                        .iter()
-                                                        .map(|(_, g)| g.size().x + 10.0 + 6.0)
-                                                        .sum();
-                                                    let name_x = row_rect.left() + 30.0;
-                                                    let avail = row_rect.right()
-                                                        - right_reserve
-                                                        - 8.0
-                                                        - name_x;
-                                                    let fixed = prov_g
-                                                        .as_ref()
-                                                        .map(|(g, _)| g.size().x + 8.0)
-                                                        .unwrap_or(0.0)
-                                                        + if badges_w > 0.0 {
-                                                            badges_w + 2.0
+                                                    let mut right = row_rect.right() - 12.;
+                                                    if show_variant {
+                                                        let label = variant_hit.shrink2(egui::vec2(8., 0.));
+                                                        let label_text = if m.variants.is_empty() {
+                                                            "Избранное".into()
                                                         } else {
-                                                            0.0
+                                                            variant
                                                         };
-                                                    let name_max = (avail - fixed).max(40.0);
-                                                    let mut job =
-                                                        egui::text::LayoutJob::simple_singleline(
-                                                            m.name.clone(),
-                                                            FontId::proportional(13.5),
-                                                            col_text,
+                                                        let mut job = egui::text::LayoutJob::simple_singleline(
+                                                            label_text,
+                                                            FontId::proportional(12.),
+                                                            col_muted,
                                                         );
-                                                    job.wrap =
-                                                        egui::text::TextWrapping::truncate_at_width(
-                                                            name_max,
-                                                        );
-                                                    job.wrap.max_rows = 1;
-                                                    let ng = p.layout_job(job);
-                                                    p.galley(
-                                                        egui::pos2(
-                                                            name_x,
-                                                            cy - ng.size().y * 0.5,
-                                                        ),
-                                                        ng.clone(),
-                                                        col_text,
-                                                    );
-                                                    let mut x = name_x + ng.size().x + 8.0;
-                                                    if let Some((pg, pcol)) = prov_g {
+                                                        job.wrap =
+                                                            egui::text::TextWrapping::truncate_at_width(88.);
+                                                        let g = p.layout_job(job);
+                                                        let x = label.right() - 18. - g.size().x;
                                                         p.galley(
-                                                            egui::pos2(
-                                                                x,
-                                                                cy - pg.size().y * 0.5,
-                                                            ),
-                                                            pg.clone(),
-                                                            pcol,
+                                                            egui::pos2(x, cy - g.size().y * 0.5),
+                                                            g,
+                                                            col_muted,
                                                         );
-                                                        x += pg.size().x + 8.0;
-                                                    }
-                                                    for (_, bg) in &badges {
-                                                        let br = egui::Rect::from_min_size(
-                                                            egui::pos2(x, cy - 8.0),
-                                                            egui::vec2(bg.size().x + 10.0, 16.0),
-                                                        );
-                                                        p.rect_stroke(
-                                                            br,
-                                                            4.0,
-                                                            Stroke::new(1.0, col_badge_border),
-                                                            egui::StrokeKind::Inside,
-                                                        );
-                                                        p.galley(
-                                                            egui::pos2(
-                                                                br.center().x - bg.size().x * 0.5,
-                                                                cy - bg.size().y * 0.5,
-                                                            ),
-                                                            bg.clone(),
-                                                            col_icon,
-                                                        );
-                                                        x += bg.size().x + 10.0 + 6.0;
-                                                    }
-                                                    if is_active {
-                                                        let chev_x = row_rect.right() - 16.0;
                                                         paint_chevron_right(
                                                             &p,
-                                                            egui::pos2(chev_x, cy),
-                                                            col_icon,
+                                                            egui::pos2(label.right() - 5., cy),
+                                                            col_muted,
                                                         );
-                                                        p.galley(
-                                                            egui::pos2(
-                                                                chev_x - 6.0 - 4.0 - vw,
-                                                                cy - vg.size().y * 0.5,
-                                                            ),
-                                                            vg,
-                                                            col_icon,
-                                                        );
+                                                        right = x - 20.;
                                                     }
-
+                                                    if m.free && !m.name.to_lowercase().ends_with(" free") {
+                                                        let tag = p.text(
+                                                            egui::pos2(right, cy),
+                                                            Align2::RIGHT_CENTER,
+                                                            "Бесплатно",
+                                                            FontId::proportional(11.5),
+                                                            col_faint,
+                                                        );
+                                                        right = tag.left() - 16.;
+                                                    }
+                                                    let mut label = row_rect;
+                                                    label.min.x += 32.;
+                                                    label.max.x = right;
+                                                    if *show_provider {
+                                                        let mut provider = label;
+                                                        provider.min.x = right - 120.;
+                                                        workspace::line(
+                                                            &p,
+                                                            provider,
+                                                            &m.provider_name,
+                                                            FontId::proportional(12.),
+                                                            col_faint,
+                                                        );
+                                                        label.max.x = provider.left() - 12.;
+                                                    }
+                                                    workspace::line(
+                                                        &p,
+                                                        label,
+                                                        &m.name,
+                                                        FontId::proportional(13.),
+                                                        col_text,
+                                                    );
+                                                    let tooltip = format!(
+                                                        "{} · {}{}",
+                                                        m.provider_name,
+                                                        m.name,
+                                                        if m.latest { " · Новая" } else { "" }
+                                                    );
+                                                    let resp = resp
+                                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                        .on_hover_text(tooltip);
                                                     if armed && resp.hovered() {
                                                         hovered_key = Some(key.clone());
                                                     }
                                                     if armed && resp.clicked() {
-                                                        let pos = ctx
-                                                            .input(|i| i.pointer.interact_pos());
-                                                        let in_variant = is_active
+                                                        let pos = ctx.input(|i| i.pointer.interact_pos());
+                                                        let in_variant = show_variant
                                                             && pos
                                                                 .map(|pt| variant_hit.contains(pt))
                                                                 .unwrap_or(false);
@@ -8171,9 +7231,7 @@ fn provider_field(
                                                             clicked_select = Some(*idx);
                                                         }
                                                     }
-                                                    if self.model_scroll_to.as_deref()
-                                                        == Some(key.as_str())
-                                                    {
+                                                    if self.model_scroll_to.as_deref() == Some(key.as_str()) {
                                                         ui.scroll_to_rect(row_rect, None);
                                                         self.model_scroll_to = None;
                                                     }
@@ -8202,10 +7260,8 @@ fn provider_field(
                                 self.model_flyout_idx = 0;
                                 if idx == self.model_idx {
                                     if let Some(v) = self.current_variant() {
-                                        if let Some(pos) = self.models[idx]
-                                            .variants
-                                            .iter()
-                                            .position(|x| *x == v)
+                                        if let Some(pos) =
+                                            self.models[idx].variants.iter().position(|x| *x == v)
                                         {
                                             self.model_flyout_idx = pos + 1;
                                         }
@@ -8222,15 +7278,11 @@ fn provider_field(
                         if self.model_flyout && after_select.is_none() && !after_close {
                             if let Some(idx) = active_model_idx {
                                 if let Some(r) = ctx.data(|d| {
-                                    d.get_temp::<egui::Rect>(egui::Id::new(
-                                        "drx_picker_active_row_rect",
-                                    ))
+                                    d.get_temp::<egui::Rect>(egui::Id::new("drx_picker_active_row_rect"))
                                 }) {
                                     let row_is_active = ctx
                                         .data(|d| {
-                                            d.get_temp::<String>(egui::Id::new(
-                                                "drx_picker_active_row_key",
-                                            ))
+                                            d.get_temp::<String>(egui::Id::new("drx_picker_active_row_key"))
                                         })
                                         .map(|k| k == self.model_active)
                                         .unwrap_or(false);
@@ -8278,11 +7330,11 @@ fn provider_field(
             let item_h = 30.0_f32;
             let pad = 5.0_f32;
             let div_h = 9.0_f32;
-            let fw = 160.0_f32;
+            let fw = 236.0_f32;
             let fh = pad * 2.0 + item_h * total as f32 + div_h;
             let mut fx = row_rect.right() + 6.0;
             if fx + fw > screen.right() - 8.0 {
-                fx = row_rect.left() - 6.0 - fw;
+                fx = screen.right() - fw - 12.;
             }
             let fy = (row_rect.top() - 2.0).clamp(
                 modal_rect.top() + 6.0,
@@ -8303,7 +7355,7 @@ fn provider_field(
                 .fixed_pos(egui::pos2(fx, fy))
                 .show(ctx, |ui| {
                     egui::Frame::NONE
-                        .fill(if is_light() { col_active } else { Color32::from_rgb(30, 38, 44) })
+                        .fill(card())
                         .stroke(Stroke::new(1.0, col_sep))
                         .corner_radius(8.0)
                         .shadow(egui::epaint::Shadow {
@@ -8348,11 +7400,7 @@ fn provider_field(
                                     col_text,
                                 );
                                 if selected {
-                                    paint_check(
-                                        p,
-                                        egui::pos2(r.right() - 13.0, r.center().y),
-                                        col_text,
-                                    );
+                                    paint_check(p, egui::pos2(r.right() - 13.0, r.center().y), col_text);
                                 }
                                 if resp.clicked() {
                                     pick_variant = Some(if vi == 0 {
@@ -8362,10 +7410,8 @@ fn provider_field(
                                     });
                                 }
                             }
-                            let (dr, _) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), div_h),
-                                Sense::hover(),
-                            );
+                            let (dr, _) =
+                                ui.allocate_exact_size(egui::vec2(ui.available_width(), div_h), Sense::hover());
                             ui.painter().line_segment(
                                 [
                                     egui::pos2(dr.left(), dr.center().y),
@@ -8373,10 +7419,8 @@ fn provider_field(
                                 ],
                                 Stroke::new(1.0, col_sep),
                             );
-                            let (r, resp) = ui.allocate_exact_size(
-                                egui::vec2(ui.available_width(), item_h),
-                                Sense::click(),
-                            );
+                            let (r, resp) = ui
+                                .allocate_exact_size(egui::vec2(ui.available_width(), item_h), Sense::click());
                             if resp.hovered() {
                                 hover_idx = Some(nvar);
                             }
@@ -8384,7 +7428,11 @@ fn provider_field(
                             if self.model_flyout_idx == nvar {
                                 p.rect_filled(r, 5.0, col_active);
                             }
-                            let label = if is_fav { "Убрать из избранного" } else { "В избранное" };
+                            let label = if is_fav {
+                                "Убрать из избранного"
+                            } else {
+                                "В избранное"
+                            };
                             let g = p.layout_no_wrap(
                                 label.to_string(),
                                 FontId::new(13.0, FontFamily::Proportional),
@@ -8408,7 +7456,7 @@ fn provider_field(
                             p.rect_stroke(
                                 krect,
                                 4.0,
-                                Stroke::new(1.0, col_badge_border),
+                                Stroke::new(1.0, border_strong()),
                                 egui::StrokeKind::Inside,
                             );
                             p.galley(
@@ -8446,7 +7494,7 @@ fn provider_field(
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
                 ui.painter()
-                    .rect_filled(rect, 0, Color32::from_black_alpha((122.0 * e) as u8));
+                    .rect_filled(rect, 0, Color32::from_black_alpha((if is_light() { 72. } else { 116. } * e) as u8));
                 if resp.clicked() {
                     close = true;
                 }
@@ -10365,7 +9413,7 @@ fn provider_field(
         } else {
             1.
         };
-        let bottom = if self.dialog_open() || self.work.orbit.is_some() {
+        let bottom = if self.dialog_open() || self.work.orbit.is_some() || self.welcome_visible {
             16.
         } else if self.composer_rect.is_positive() {
             ctx.content_rect().bottom() - self.composer_rect.top() + 12.
@@ -10382,9 +9430,16 @@ fn provider_field(
             .show(ctx, |ui| {
                 ui.set_opacity(fade);
                 egui::Frame::NONE
-                    .fill(Color32::from_rgb(0x2f, 0x31, 0x35))
-                    .stroke(Stroke::NONE)
-                    .corner_radius(11)
+                    .fill(if is_light() { text_strong() } else { card2() })
+                    .stroke(Stroke::new(
+                        1.,
+                        if is_light() {
+                            text_strong()
+                        } else {
+                            border_strong()
+                        },
+                    ))
+                    .corner_radius(10)
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 4],
                         blur: 16,
@@ -10393,8 +9448,12 @@ fn provider_field(
                     })
                     .inner_margin(egui::Margin::symmetric(16, 9))
                     .show(ui, |ui| {
-                        ui.set_max_width(620.0);
-                        ui.label(RichText::new(text).size(13.0).color(Color32::WHITE));
+                        ui.set_max_width(480.0);
+                        ui.label(RichText::new(text).size(13.0).color(if is_light() {
+                            bg()
+                        } else {
+                            text_strong()
+                        }));
                     });
             });
     }
@@ -10496,10 +9555,10 @@ fn star_answer(input: &str, idx: &mut usize) -> String {
 
 fn popover_shadow() -> egui::epaint::Shadow {
     egui::epaint::Shadow {
-        offset: [0, 12],
-        blur: 34,
+        offset: [0, 8],
+        blur: 28,
         spread: 0,
-        color: Color32::from_black_alpha(96),
+        color: Color32::from_black_alpha(if is_light() { 34 } else { 84 }),
     }
 }
 
@@ -10603,24 +9662,24 @@ fn star_setting_row(
     let desc_area_w = (width - ctrl_w - 44.0).max(180.0);
     let galley = ui.painter().layout(
         desc.to_string(),
-        FontId::proportional(11.0),
-        text_muted(),
+        FontId::proportional(12.),
+        text_faint(),
         desc_area_w,
     );
-    let row_h = (10.0 + 16.0 + 4.0 + galley.size().y + 10.0).max(54.0);
+    let row_h = (44. + galley.size().y).max(64.);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, row_h), Sense::hover());
     let p = ui.painter().clone();
     p.text(
-        egui::pos2(rect.left() + 4.0, rect.top() + 10.0),
+        egui::pos2(rect.left(), rect.top() + 12.),
         Align2::LEFT_TOP,
         title,
-        font_semibold(12.5),
+        font_semibold(13.),
         text_strong(),
     );
     p.galley(
-        egui::pos2(rect.left() + 4.0, rect.top() + 29.0),
+        egui::pos2(rect.left(), rect.top() + 32.),
         galley,
-        text_muted(),
+        text_faint(),
     );
     p.line_segment(
         [
@@ -11134,7 +10193,10 @@ impl App {
         };
         self.pet_emotion_until = Some(now + Duration::from_millis(1400));
         self.pet_pop_at = Some(now);
-        self.play_pet_sound();
+        // A completed request or a theme change already has its own cue.
+        if matches!(kind, "poke" | "love" | "embrace" | "flip" | "drag") {
+            self.play_pet_sound();
+        }
         let chatt = match self.prefs.star_chattiness.as_str() {
             "quiet" => 0.18,
             "chatty" => 1.75,
@@ -11193,6 +10255,9 @@ impl App {
         let tint = star_color_tint_c(color_id, &self.prefs.star_custom_color);
         if self.prefs.star_pixel {
             orbit::companion(p, center, size, tint, eye_off, blink, tilt);
+            if winter::active() && self.prefs.star_hat_auto {
+                winter::hat(p, center, size, tilt);
+            }
             return;
         }
         let sway = if phase == 0.0 {
@@ -11214,8 +10279,12 @@ impl App {
             };
             let am = aura_mult.clamp(0.2, 1.8);
             for j in 0..18 {
-                let k=j as f32/18.;
-                p.circle_filled(c, size * (0.26 + 0.54*k), alpha(tint, ((1.-k)*am*(5.+pulse)) as u8));
+                let k = j as f32 / 18.;
+                p.circle_filled(
+                    c,
+                    size * (0.26 + 0.54 * k),
+                    alpha(tint, ((1. - k) * am * (5. + pulse)) as u8),
+                );
             }
         }
         if let Some(tex) = self.star_texture(color_id) {
@@ -11232,9 +10301,7 @@ impl App {
                 // hero orbit and lean into its flight path.
                 let (sn, cs) = tilt.sin_cos();
                 let h = size * 0.5;
-                let corner = |dx: f32, dy: f32| {
-                    c + egui::vec2(dx * cs - dy * sn, dx * sn + dy * cs)
-                };
+                let corner = |dx: f32, dy: f32| c + egui::vec2(dx * cs - dy * sn, dx * sn + dy * cs);
                 let mut mesh = egui::Mesh::with_texture(tex.id());
                 for (dx, dy, u, v) in [
                     (-h, -h, 0.0_f32, 0.0_f32),
@@ -11304,8 +10371,16 @@ impl App {
                 let tw = (phase * 1.3 + i as f32 * 2.1).sin().abs();
                 let a = (20.0 + 150.0 * tw) as u8;
                 let pos = c + egui::vec2((fx - 0.5) * size, (fy - 0.5) * size);
-                paint_sparkle(p, pos, *r * (0.65 + 0.35 * tw), alpha(mix(tint, Color32::WHITE, 0.5), a));
+                paint_sparkle(
+                    p,
+                    pos,
+                    *r * (0.65 + 0.35 * tw),
+                    alpha(mix(tint, Color32::WHITE, 0.5), a),
+                );
             }
+        }
+        if winter::active() && self.prefs.star_hat_auto {
+            winter::hat(p, c, size, tilt);
         }
     }
 
@@ -11528,7 +10603,7 @@ impl App {
         if hero_ready && !self.pet_at_hero {
             let (c, s) = sample(self, now);
             self.star_flight = if self.motion_enabled() {
-                self.play_sfx(crate::sound::Sfx::Fly);
+                if self.prefs.sounds_pet && self.prefs.motion_style == "playful" { self.play_sfx(crate::sound::Sfx::Fly); }
                 Some(StarFlight {
                     from: c,
                     from_size: s,
@@ -11549,7 +10624,7 @@ impl App {
         } else if !hero_mode && self.pet_at_hero {
             let (c, s) = sample(self, now);
             self.star_flight = if self.motion_enabled() {
-                self.play_sfx(crate::sound::Sfx::Fly);
+                if self.prefs.sounds_pet && self.prefs.motion_style == "playful" { self.play_sfx(crate::sound::Sfx::Fly); }
                 Some(StarFlight {
                     from: c,
                     from_size: s,
@@ -11654,7 +10729,7 @@ impl App {
                 self.pet_next_wander = Some(now + self.pet_wander_delay());
             }
             self.pet_pop_at = Some(now);
-            self.play_sfx(crate::sound::Sfx::Land);
+            if self.prefs.sounds_pet && self.prefs.motion_style == "playful" { self.play_sfx(crate::sound::Sfx::Land); }
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
@@ -12124,25 +11199,28 @@ impl App {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha((132.0 * e) as u8));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_black_alpha((if is_light() { 72. } else { 116. } * e) as u8),
+                );
                 if resp.clicked() {
                     close = true;
                 }
             });
         let w = 780.0_f32;
         // Header + scrollable grid of LUMINA themes (3 columns) + footer.
-        let h = 610.0_f32;
+        let h = 604.0_f32.min(screen.height() - 48.);
         let mut pick: Option<usize> = None;
         let mut close_btn = false;
         egui::Area::new(egui::Id::new("drx_appearance_modal"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_CENTER, [0.0, (1.0 - e) * 16.0])
+            .anchor(Align2::CENTER_CENTER, [0.0, (1.0 - e) * 5.])
             .show(ctx, |ui| {
                 ui.set_opacity(e);
                 egui::Frame::NONE
                     .fill(bg())
-                    .stroke(Stroke::new(1.0, mix(border(), accent(), 0.18)))
+                    .stroke(Stroke::new(1.0, border()))
                     .corner_radius(18)
                     .shadow(popover_shadow())
                     .inner_margin(egui::Margin::same(0))
@@ -12154,13 +11232,13 @@ impl App {
                             egui::pos2(o.x + 26.0, o.y + 24.0),
                             Align2::LEFT_TOP,
                             "Оформление",
-                            font_semibold(22.0),
+                            font_semibold(19.),
                             text_strong(),
                         );
                         p.text(
-                            egui::pos2(o.x + 26.0, o.y + 62.0),
+                            egui::pos2(o.x + 26.0, o.y + 56.),
                             Align2::LEFT_TOP,
-                            "Наведите на тему для предпросмотра. Нажмите, чтобы сохранить.",
+                            "Наведите для просмотра, нажмите для выбора.",
                             FontId::proportional(12.5),
                             text_muted(),
                         );
@@ -12194,14 +11272,18 @@ impl App {
                             close_btn = true;
                         }
 
+                        self.winter_controls(
+                            ui,
+                            egui::Rect::from_min_size(o + egui::vec2(26., 88.), egui::vec2(w - 52., 60.)),
+                        );
                         let list = themes();
-                        let active = self.prefs.theme.as_str();
+                        let active = self.prefs.effective_theme();
                         let gap = 12.0_f32;
                         let cw = 230.0_f32;
                         let ch = 112.0_f32;
                         let grid_rect = egui::Rect::from_min_size(
-                            egui::pos2(o.x + 26.0, o.y + 106.0),
-                            egui::vec2(w - 40.0, h - 106.0 - 74.0),
+                            egui::pos2(o.x + 26.0, o.y + 164.0),
+                            egui::vec2(w - 40.0, h - 164.0 - 74.0),
                         );
                         ui.scope_builder(
                             egui::UiBuilder::new()
@@ -12370,7 +11452,17 @@ impl App {
                         p.text(
                             egui::pos2(o.x + 26.0, o.y + h - 31.0),
                             Align2::LEFT_CENTER,
-                            format!("{} тем", themes().len()),
+                            if self.prefs.effective_theme() == winter::ID {
+                                format!(
+                                    "Обычная тема: {}",
+                                    themes()
+                                        .iter()
+                                        .find(|t| t.id == self.prefs.theme)
+                                        .map_or("Carbon Mint", |t| t.label)
+                                )
+                            } else {
+                                format!("{} тем и зимнее оформление", themes().len())
+                            },
                             FontId::proportional(11.5),
                             text_faint(),
                         );
@@ -12395,10 +11487,10 @@ impl App {
         let closing = close || close_btn || ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if let Some(i) = pick {
             let t = &themes()[i];
-            if t.id != self.prefs.theme {
+            if t.id != self.prefs.effective_theme() {
                 let label = t.label.to_string();
                 set_theme(t.id);
-                self.prefs.theme = t.id.to_string();
+                self.prefs.select_base(t.id);
                 save_prefs(&self.prefs);
                 self.theme_changed = true;
                 self.play_sfx(crate::sound::Sfx::Theme);
@@ -12410,10 +11502,7 @@ impl App {
         }
         if closing || hovered_theme.is_none() || pick.is_some() {
             self.work.preview = None;
-            if active_theme_id() != self.prefs.theme {
-                set_theme(&self.prefs.theme);
-                self.theme_changed = true;
-            }
+            self.sync_season();
         } else if let Some(i) = hovered_theme {
             if self.work.preview.map(|v| v.0) != Some(i) {
                 self.work.preview = Some((i, Instant::now()));
@@ -12600,7 +11689,7 @@ impl App {
     /// and all options extracted from Shield Protocol 2.1.
     fn render_star_settings(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
-        let w = 780.0_f32;
+        let w = 728.0_f32.min(screen.width() - 48.);
 
         let e = ease_out_cubic(self.star_pop_anim);
         let mut close = false;
@@ -12609,8 +11698,11 @@ impl App {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter()
-                    .rect_filled(rect, 0.0, Color32::from_black_alpha((132.0 * e) as u8));
+                ui.painter().rect_filled(
+                    rect,
+                    0.0,
+                    Color32::from_black_alpha((if is_light() { 72. } else { 116. } * e) as u8),
+                );
                 if resp.clicked() {
                     close = true;
                 }
@@ -12622,28 +11714,27 @@ impl App {
         let mut pick_color: Option<usize> = None;
         let mut test_sound = false;
 
-        let mut say_text: Option<String> = None;
-        let mut hex_input = if self.prefs.star_color == "custom" && !self.star_hex_input.is_empty()
-        {
+        let mut volume_dragging = false;
+        let mut volume_commit = false;
+        let mut hex_input = if self.prefs.star_color == "custom" && !self.star_hex_input.is_empty() {
             self.star_hex_input.clone()
         } else {
             self.prefs.star_custom_color.clone()
         };
-        let mut hsv_state = self.star_custom_hsv.unwrap_or_else(|| {
-            hsv_from_hex(&self.prefs.star_custom_color)
-        });
+        let mut hsv_state = self
+            .star_custom_hsv
+            .unwrap_or_else(|| hsv_from_hex(&self.prefs.star_custom_color));
         let phase = if self.motion_enabled() {
             ctx.input(|i| i.time) as f32 * 1.5 * self.motion_factor()
         } else {
             0.0
         };
         let preview_tex = self.star_texture(&self.prefs.star_color).cloned();
-        let preview_tint =
-            star_color_tint_c(&self.prefs.star_color, &self.prefs.star_custom_color);
+        let preview_tint = star_color_tint_c(&self.prefs.star_color, &self.prefs.star_custom_color);
 
         egui::Area::new(egui::Id::new("drx_star_settings"))
             .order(egui::Order::Foreground)
-            .anchor(Align2::CENTER_CENTER, [0.0, (1.0 - e) * 14.0])
+            .anchor(Align2::CENTER_CENTER, [0.0, (1.0 - e) * 5.])
             .show(ctx, |ui| {
                 ui.set_opacity(e);
                 egui::Frame::NONE
@@ -12656,25 +11747,17 @@ impl App {
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
 
                         // ---------- Header
-                        let (hr, _) = ui.allocate_exact_size(egui::vec2(w, 104.0), Sense::hover());
+                        let (hr, _) = ui.allocate_exact_size(egui::vec2(w, 72.), Sense::hover());
                         let p = ui.painter().clone();
                         let o = hr.min;
                         p.text(
                             egui::pos2(o.x + 26.0, o.y + 24.0),
                             Align2::LEFT_TOP,
-                            "Звёздочка",
-                            font_semibold(21.0),
+                            "Настройки",
+                            font_semibold(19.),
                             text_strong(),
                         );
-                        p.text(
-                            egui::pos2(o.x + 26.0, o.y + 58.0),
-                            Align2::LEFT_TOP,
-                            "Живой компаньон DR1XXCode: характер, мягкие звуки и плавные анимации.",
-                            FontId::proportional(11.8),
-                            text_muted(),
-                        );
-                        // Live crystal preview with aura.
-                        let pc = egui::pos2(o.x + w - 98.0, o.y + 52.0);
+                        let pc = egui::pos2(o.x + w - 98.0, o.y + 36.);
                         let bob = if phase == 0.0 {
                             0.0
                         } else {
@@ -12682,9 +11765,9 @@ impl App {
                         };
                         let pc = pc + egui::vec2(0.0, bob);
                         if np.star_pixel {
-                            orbit::companion(&p, pc, 54., preview_tint, egui::Vec2::ZERO, false, 0.);
+                            orbit::companion(&p, pc, 42., preview_tint, egui::Vec2::ZERO, false, 0.);
                         } else if let Some(tex) = &preview_tex {
-                            let pr = egui::Rect::from_center_size(pc, egui::vec2(78.0, 78.0));
+                            let pr = egui::Rect::from_center_size(pc, egui::vec2(52., 52.));
                             p.image(
                                 tex.id(),
                                 pr,
@@ -12694,6 +11777,9 @@ impl App {
                                 ),
                                 Color32::WHITE,
                             );
+                        }
+                        if winter::active() && np.star_hat_auto {
+                            winter::hat(&p, pc, if np.star_pixel {42.} else {52.}, 0.);
                         }
                         let xr = egui::Rect::from_min_size(
                             egui::pos2(o.x + w - 26.0 - 30.0, o.y + 16.0),
@@ -12721,7 +11807,7 @@ impl App {
                         let tp = ui.painter().clone();
                         let tabs: [(&str, f32); 3] =
                             [("Звёздочка", 108.0), ("Звуки", 74.0), ("Анимация", 98.0)];
-                        let mut tx = tr.left() + 26.0;
+                        let mut tx = tr.left() + 16.;
                         for (i, (label, tw)) in tabs.iter().enumerate() {
                             let r = egui::Rect::from_min_size(
                                 egui::pos2(tx, tr.top() + 4.0),
@@ -12735,7 +11821,7 @@ impl App {
                                 egui::pos2(r.center().x, r.center().y - 1.0),
                                 Align2::CENTER_CENTER,
                                 *label,
-                                font_semibold(12.5),
+                                FontId::proportional(13.),
                                 if active {
                                     text_strong()
                                 } else if resp.hovered() {
@@ -12747,14 +11833,15 @@ impl App {
                             if active {
                                 tp.rect_filled(
                                     egui::Rect::from_min_size(
-                                        egui::pos2(r.left() + 10.0, r.bottom() - 2.0),
+                                        egui::pos2(r.left() + 10.0, tr.bottom() - 2.0),
                                         egui::vec2(r.width() - 20.0, 2.0),
                                     ),
                                     1.0,
                                     accent(),
                                 );
                             }
-                            if resp.clicked() {
+                            if resp.clicked() && !active {
+                                self.play_sfx(crate::sound::Sfx::Toggle);
                                 tab = i as u8;
                             }
                             tx += tw + 6.0;
@@ -12768,7 +11855,7 @@ impl App {
                         );
 
                         // ---------- Body (scrollable)
-                        let body_h = 400.0_f32;
+                        let body_h = (screen.height() - 230.).clamp(200., 448.);
                         ui.allocate_ui_with_layout(
                             egui::vec2(w, body_h),
                             Layout::top_down(Align::Min),
@@ -12786,16 +11873,16 @@ impl App {
                                             ui.add_space(26.0);
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                                                ui.set_width(728.0);
+                                                ui.set_width(w - 52.);
                                                 ui.add_space(6.0);
-                                                let rw = 728.0_f32;
+                                                let rw = w - 52.;
                                                 match tab {
                                                     1 => {
                                                         // ---------------- Sounds
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
                                                             "Звуки",
-                                                            "Мягкие синтезированные сигналы для действий интерфейса и звёздочки.",
+                                                            "Общий переключатель звуков приложения.",
                                                             74.0,
                                                         );
                                                         if star_draw_switch(ui, &p, ctrl, "snd_master", np.sounds) {
@@ -12804,7 +11891,7 @@ impl App {
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
                                                             "Звуки интерфейса",
-                                                            "Смена темы, переключение протокола и лимитов, панели, тумблеры и обновления.",
+                                                            "Кнопки, панели, отправка и завершение ответа.",
                                                             74.0,
                                                         );
                                                         if star_draw_switch(ui, &p, ctrl, "snd_ui", np.sounds_ui) {
@@ -12812,8 +11899,8 @@ impl App {
                                                         }
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
-                                                            "Звуки эмоций питомца",
-                                                            "У звезды своя маленькая мелодия для каждой эмоции. Она никогда не озвучивает текст.",
+                                                            "Звёздочка",
+                                                            "Реакции на нажатие и перетаскивание.",
                                                             74.0,
                                                         );
                                                         if star_draw_switch(ui, &p, ctrl, "snd_pet", np.sounds_pet) {
@@ -12837,7 +11924,18 @@ impl App {
                                                                 Sense::click_and_drag(),
                                                             )
                                                             .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                                        if sresp.clicked() || sresp.dragged() {
+                                                        volume_dragging = sresp.dragged();
+                                                        volume_commit = sresp.drag_stopped() || sresp.clicked();
+                                                        if sresp.has_focus() {
+                                                            let delta = ui.input_mut(|i| {
+                                                                if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) { -5 }
+                                                                else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) { 5 }
+                                                                else { 0 }
+                                                            });
+                                                            np.sounds_volume = (np.sounds_volume as i32 + delta).clamp(0, 100) as u8;
+                                                            volume_commit |= delta != 0;
+                                                        }
+                                                        if sresp.clicked() || sresp.dragged() || sresp.drag_stopped() {
                                                             if let Some(pp) = ui.input(|i| i.pointer.interact_pos()) {
                                                                 let f = ((pp.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0);
                                                                 np.sounds_volume = (f * 100.0).round() as u8;
@@ -12864,7 +11962,7 @@ impl App {
                                                         let (_, ctrl, p) = star_setting_row(
                                                             ui, rw,
                                                             "Набор звуков",
-                                                            "Кристалл — звонкий стеклянный, Бархат — мягкий тёплый, Пузырьки — лёгкие игривые, Цифровой, Механика и Аркада — ретро.",
+                                                            "При смене набора прозвучит короткий пример.",
                                                             214.0,
                                                         );
                                                         if star_draw_select(
@@ -13280,46 +12378,6 @@ impl App {
                                                             np.star_mood_glow = !np.star_mood_glow;
                                                         }
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
                                                     }
                                                 }
                                                 ui.add_space(16.0);
@@ -13349,8 +12407,8 @@ impl App {
                         fp.text(
                             egui::pos2(fr.left() + 196.0, fr.center().y),
                             Align2::LEFT_CENTER,
-                            "автосохранение · appearance.json",
-                            FontId::proportional(10.0),
+                            "Изменения сохраняются автоматически",
+                            FontId::proportional(11.5),
                             text_faint(),
                         );
                         let done_rect = egui::Rect::from_min_size(
@@ -13370,11 +12428,21 @@ impl App {
             let keep_x = self.prefs.star_x;
             let keep_y = self.prefs.star_y;
             let mut d = AppPrefs::default();
+            d.star_seasonal = self.prefs.star_seasonal;
+            d.winter_always = self.prefs.winter_always;
+            d.winter_lights = self.prefs.winter_lights;
+            d.star_hat_auto = self.prefs.star_hat_auto;
+            d.star_snow_pile = self.prefs.star_snow_pile;
             d.sounds_volume = keep_vol;
             d.theme = keep_theme;
             d.star_x = keep_x;
             d.star_y = keep_y;
             self.prefs = d;
+            crate::sound::configure(
+                &self.prefs.sounds_pack,
+                self.prefs.sounds,
+                self.prefs.sounds_volume,
+            );
             save_prefs(&self.prefs);
             self.star_hex_input.clear();
             self.star_custom_hsv = None;
@@ -13386,10 +12454,7 @@ impl App {
                 if ci == STAR_COLORS.len() {
                     if self.prefs.star_color != "custom" {
                         np.star_color = "custom".to_string();
-                        let toast = format!(
-                            "Цвет звёздочки: свой · {}",
-                            np.star_custom_color.to_uppercase()
-                        );
+                        let toast = format!("Цвет звёздочки: свой · {}", np.star_custom_color.to_uppercase());
                         self.show_toast(toast);
                     }
                 } else if let Some((cid, label, theme, _)) = STAR_COLORS.get(ci) {
@@ -13409,42 +12474,39 @@ impl App {
                     }
                 }
             }
-            if test_sound {
-                if self.prefs.sounds && self.prefs.sounds_ui && self.prefs.sounds_volume > 0 {
-                    crate::sound::play(
-                        &self.prefs.sounds_pack,
-                        crate::sound::Sfx::Preview,
-                        self.prefs.sounds_volume,
-                    );
-                }
-                say_text = Some("Настраиваешь атмосферу? Мне нравится.".to_string());
-            }
-
-
-
-            if np != self.prefs {
+            let pack_changed = np.sounds_pack != self.prefs.sounds_pack;
+            if np != self.prefs || volume_commit {
                 let color_changed = np.star_color != self.prefs.star_color
                     || np.star_custom_color != self.prefs.star_custom_color;
-                let sound_changed = np.sounds_pack != self.prefs.sounds_pack
-                    || np.sounds_volume != self.prefs.sounds_volume;
+                let sound_changed = pack_changed || np.sounds != self.prefs.sounds || volume_commit;
                 self.prefs = np;
-                save_prefs(&self.prefs);
-                if sound_changed {
-                    let p = self.prefs.sounds_pack.clone();
-                    let v = self.prefs.sounds_volume;
-                    std::thread::spawn(move || crate::sound::prewarm(&p, v));
-                }
-                if !color_changed {
-                    self.play_ui_sound();
+                if !volume_dragging || volume_commit {
+                    save_prefs(&self.prefs);
+                    if sound_changed {
+                        crate::sound::configure(
+                            &self.prefs.sounds_pack,
+                            self.prefs.sounds,
+                            self.prefs.sounds_volume,
+                        );
+                    }
+                    if !color_changed && !pack_changed && !test_sound {
+                        self.play_ui_sound();
+                    }
                 }
             }
             if self.prefs.star_color == "custom" {
                 self.star_hex_input = hex_input.clone();
                 self.star_custom_hsv = Some(hsv_state);
             }
-            if let Some(text) = say_text {
-                if self.prefs.star && self.prefs.star_comments {
-                    self.pet_say(text);
+            if test_sound || pack_changed {
+                if self.prefs.sounds && self.prefs.sounds_volume > 0 {
+                    crate::sound::play(
+                        &self.prefs.sounds_pack,
+                        crate::sound::Sfx::Preview,
+                        self.prefs.sounds_volume,
+                    );
+                } else if test_sound {
+                    self.show_toast("Включите звук и увеличьте громкость".into());
                 }
             }
         }
@@ -13658,7 +12720,10 @@ impl App {
         if let Some(i) = toggle {
             match i {
                 0 => self.prefs.star = !self.prefs.star,
-                1 => self.prefs.sounds = !self.prefs.sounds,
+                1 => {
+                    self.prefs.sounds = !self.prefs.sounds;
+                    crate::sound::configure(&self.prefs.sounds_pack,self.prefs.sounds,self.prefs.sounds_volume);
+                }
                 _ => self.prefs.motion = !self.prefs.motion,
             }
             save_prefs(&self.prefs);
@@ -13691,6 +12756,7 @@ impl App {
         if reset {
             self.prefs.star = true;
             self.prefs.sounds = true;
+            crate::sound::configure(&self.prefs.sounds_pack, true, self.prefs.sounds_volume);
             self.prefs.motion = true;
             self.prefs.star_color = "sapphire".to_string();
             save_prefs(&self.prefs);
@@ -13773,6 +12839,9 @@ impl App {
                                 egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                                 Color32::WHITE,
                             );
+                        }
+                        if winter::active() && self.prefs.star_hat_auto {
+                            winter::hat(&p, hr_c, if self.prefs.star_pixel {32.} else {36.}, 0.);
                         }
                         p.text(
                             egui::pos2(hr.left() + 52.0, hr.top() + 12.0),
@@ -14062,8 +13131,8 @@ impl App {
             (PalAct::NewChat, "Новый чат", "Ctrl + N".to_string(), Icon::Plus),
             (
                 PalAct::Page(NavPage::Home),
-                "Главная",
-                "Вернуться в чат".to_string(),
+                "Вернуться в чат",
+                "Текущий диалог".to_string(),
                 Icon::Home,
             ),
             (
@@ -14087,7 +13156,7 @@ impl App {
             (
                 PalAct::Appearance,
                 "Оформление",
-                format!("Тема: {}", cur_theme),
+                format!("{} · Темы и Новый год", cur_theme),
                 Icon::Palette,
             ),
             (
@@ -14123,7 +13192,7 @@ impl App {
             (
                 PalAct::ToggleNav,
                 "Свернуть или развернуть панель",
-                "Боковая навигация LUMINA".to_string(),
+                "Боковая панель".to_string(),
                 Icon::PanelLeft,
             ),
         ];
@@ -14265,7 +13334,7 @@ impl App {
         let mut run: Option<PalAct> = None;
         let prev_query = self.palette_query.clone();
         let pos_x = (screen.center().x - w * 0.5).max(8.0);
-        let pos_y = (88.0 + (1.0 - e) * 14.0).max(8.0);
+        let pos_y = (88.0 + (1.0 - e) * 5.).max(8.0);
         egui::Area::new(egui::Id::new("drx_palette"))
             .order(egui::Order::Foreground)
             .fixed_pos(egui::pos2(pos_x, pos_y))
@@ -14273,7 +13342,7 @@ impl App {
                 ui.set_opacity(e);
                 egui::Frame::NONE
                     .fill(bg())
-                    .stroke(Stroke::new(1.0, mix(border(), accent(), 0.28)))
+                    .stroke(Stroke::new(1.0, border()))
                     .corner_radius(16)
                     .shadow(popover_shadow())
                     .inner_margin(egui::Margin::same(0))
@@ -14364,23 +13433,17 @@ impl App {
                                     );
                                 }
                                 for (i, (act, label, sub, icon)) in rows.iter().enumerate() {
-                                    let (rr, resp) =
-                                        ui.allocate_exact_size(egui::vec2(w - 16.0, 42.0), Sense::click());
-                                    let rr = rr.translate(egui::vec2(8.0, 0.0));
+                                    let (row, _) = ui.allocate_exact_size(egui::vec2(w, 40.), Sense::hover());
+                                    let rr = row.shrink2(egui::vec2(8., 0.));
+                                    let resp = ui
+                                        .interact(rr, ui.scope_id().with(("command", i)), Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                                     let rp = ui.painter();
                                     let selected = i == self.palette_idx;
                                     if selected {
-                                        rp.rect_filled(rr, 10.0, tab_active_bg());
-                                        rp.rect_filled(
-                                            egui::Rect::from_min_size(
-                                                egui::pos2(rr.left() + 2.0, rr.top() + 10.0),
-                                                egui::vec2(3.0, rr.height() - 20.0),
-                                            ),
-                                            2.0,
-                                            accent(),
-                                        );
+                                        rp.rect_filled(rr, 7., tab_active_bg());
                                     } else if resp.hovered() {
-                                        rp.rect_filled(rr, 10.0, hover_overlay());
+                                        rp.rect_filled(rr, 7., hover_overlay());
                                     }
                                     paint_icon(
                                         rp,
@@ -14405,18 +13468,22 @@ impl App {
                                         FontId::proportional(13.),
                                         text_strong(),
                                     );
-                                    let sg = rp.layout_no_wrap(
+                                    let mut job = egui::text::LayoutJob::simple_singleline(
                                         sub.clone(),
-                                        FontId::proportional(11.0),
-                                        text_muted(),
+                                        FontId::proportional(12.),
+                                        text_faint(),
                                     );
+                                    job.wrap = egui::text::TextWrapping::truncate_at_width(
+                                        (rr.right() - label_area.right() - 24.).max(1.),
+                                    );
+                                    let sg = rp.layout_job(job);
                                     rp.galley(
                                         egui::pos2(
-                                            rr.right() - 12.0 - sg.size().x,
+                                            rr.right() - 16. - sg.size().x,
                                             rr.center().y - sg.size().y * 0.5,
                                         ),
                                         sg,
-                                        text_muted(),
+                                        text_faint(),
                                     );
                                     if resp.clicked() {
                                         run = Some(act.clone());
@@ -14436,15 +13503,15 @@ impl App {
                         fp.text(
                             egui::pos2(fr.left() + 16.0, fr.center().y),
                             Align2::LEFT_CENTER,
-                            "↑ ↓ — выбрать · Enter — открыть · Esc — закрыть",
-                            FontId::proportional(10.8),
+                            "↑ ↓  Выбор      Enter  Открыть      Esc  Закрыть",
+                            FontId::proportional(11.5),
                             text_muted(),
                         );
                         fp.text(
                             egui::pos2(fr.right() - 16.0, fr.center().y),
                             Align2::RIGHT_CENTER,
-                            format!("{} · Ctrl+K", n_rows),
-                            FontId::proportional(10.8),
+                            if self.work.settings { "Ctrl+," } else { "Ctrl+K" },
+                            FontId::proportional(11.5),
                             meta_gray(),
                         );
                     });
@@ -14492,7 +13559,7 @@ impl App {
                     let t = &list[i];
                     let label = t.label.to_string();
                     set_theme(t.id);
-                    self.prefs.theme = t.id.to_string();
+                    self.prefs.select_base(t.id);
                     save_prefs(&self.prefs);
                     self.theme_changed = true;
                     self.play_sfx(crate::sound::Sfx::Theme);
@@ -14547,8 +13614,7 @@ impl App {
 }
 
 // ---------------------------------------------------------------------------
-// Usage Shield & Auto-Reset modal helpers (palette sampled from olliEcode's
-// egress dialog: #182026 base, #2d383f hero, #2a3739 info, #222a30 shield card)
+// Usage Shield & Auto-Reset modal helpers
 // ---------------------------------------------------------------------------
 
 fn shield_card_for_mode(mode: &str) -> u8 {
@@ -14570,94 +13636,46 @@ fn shield_mode_for_card(card: u8) -> &'static str {
 }
 
 fn shield_hero_bg() -> Color32 {
-    if is_light() {
-        mix(bg(), Color32::from_rgb(0xa5, 0xd2, 0xdd), 0.16)
-    } else {
-        Color32::from_rgb(45, 56, 63)
-    }
+    card()
 }
 fn shield_hero_border() -> Color32 {
-    if is_light() {
-        mix(border_strong(), Color32::from_rgb(0xa5, 0xd2, 0xdd), 0.45)
-    } else {
-        Color32::from_rgb(93, 99, 103)
-    }
+    border()
 }
 fn shield_info_bg() -> Color32 {
-    if is_light() {
-        mix(bg(), success(), 0.09)
-    } else {
-        Color32::from_rgb(42, 55, 57)
-    }
+    mix(bg(), success(), 0.065)
 }
 fn shield_info_border() -> Color32 {
-    if is_light() {
-        mix(border(), success(), 0.32)
-    } else {
-        Color32::from_rgb(77, 98, 93)
-    }
+    mix(border(), success(), 0.18)
 }
 fn shield_card_bg() -> Color32 {
-    if is_light() {
-        card()
-    } else {
-        Color32::from_rgb(34, 42, 48)
-    }
+    card()
 }
 fn shield_inner_border() -> Color32 {
-    if is_light() {
-        border()
-    } else {
-        Color32::from_rgb(59, 65, 71)
-    }
+    border()
 }
 fn shield_sel_bg() -> Color32 {
-    if is_light() {
-        mix(bg(), Color32::from_rgb(0xa5, 0xd2, 0xdd), 0.20)
-    } else {
-        Color32::from_rgb(41, 53, 60)
-    }
+    mix(card(), accent(), 0.08)
 }
 fn shield_sel_border() -> Color32 {
-    if is_light() {
-        Color32::from_rgb(0x4f, 0x95, 0xa6)
-    } else {
-        Color32::from_rgb(165, 210, 221)
-    }
+    mix(border(), accent(), 0.7)
 }
 fn shield_accent_btn() -> Color32 {
-    Color32::from_rgb(182, 218, 227)
+    accent()
 }
 fn shield_btn_text() -> Color32 {
-    Color32::from_rgb(17, 18, 24)
+    on_accent()
 }
 fn shield_pill_bg() -> Color32 {
-    if is_light() {
-        card2()
-    } else {
-        Color32::from_rgb(39, 50, 56)
-    }
+    card2()
 }
 fn shield_pill_border() -> Color32 {
-    if is_light() {
-        border_strong()
-    } else {
-        Color32::from_rgb(95, 123, 130)
-    }
+    border_strong()
 }
 fn shield_text_muted() -> Color32 {
-    if is_light() {
-        text_muted()
-    } else {
-        Color32::from_rgb(176, 183, 189)
-    }
+    text_muted()
 }
 fn shield_text_body() -> Color32 {
-    if is_light() {
-        mix(text_strong(), bg(), 0.14)
-    } else {
-        Color32::from_rgb(203, 208, 212)
-    }
+    text_strong()
 }
 
 /// Flat button used inside the Usage Shield dialog.
@@ -14928,6 +13946,9 @@ impl eframe::App for App {
         let now = Instant::now();
         if now.duration_since(self.last_refresh) >= Duration::from_millis(750) {
             self.last_refresh = now;
+            if self.work.preview.is_none() {
+                self.sync_season();
+            }
             self.work.reduced_motion = self.prefs.motion_respect && workspace::reduced_motion();
             self.send(Cmd::Refresh);
         }
@@ -15014,8 +14035,7 @@ impl eframe::App for App {
             }
         }
         if !self.appearance_open && self.work.preview.take().is_some() {
-            set_theme(&self.prefs.theme);
-            self.theme_changed = true;
+            self.sync_season();
         }
         if self.theme_changed {
             apply_palette(&ctx);
@@ -15023,6 +14043,14 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         ui.data_mut(|d| d.insert_temp(egui::Id::new("lumina_motion"), self.motion_enabled()));
+        if self.context_open
+            && !self.work.focus
+            && self.nav_page == NavPage::Home
+            && !self.dialog_open()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.toggle_context();
+        }
         if !self.dialog_open() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
             self.new_chat();
         }
@@ -15062,7 +14090,7 @@ impl eframe::App for App {
             if (nav_target - self.nav_anim).abs() < 0.003 {
                 self.nav_anim = nav_target;
             }
-            self.page_anim = (self.page_anim + dt / 0.24).min(1.0);
+            self.page_anim = (self.page_anim + dt / 0.14).min(1.0);
             self.welcome_anim = (self.welcome_anim + dt / 0.28).min(1.0);
             if self.appearance_open {
                 self.appear_anim = (self.appear_anim + dt / 0.20).min(1.0);
@@ -15103,9 +14131,9 @@ impl eframe::App for App {
             || (self.model_menu_open && self.picker_anim < 1.0)
             || (self.palette_open && self.palette_anim < 1.0)
             || (self.provider_open && self.provider_anim < 1.0);
-        // LUMINA cues: launch chime once, completion / failure chimes on busy
+        // Launch chime once, completion / failure chimes on busy
         // transitions (armed by the worker events drained above).
-        if !self.launch_sound_done && self.pet_started.elapsed() >= Duration::from_millis(260) {
+        if !self.launch_sound_done {
             self.launch_sound_done = true;
             self.play_sfx(crate::sound::Sfx::Launch);
         }
@@ -15143,9 +14171,16 @@ impl eframe::App for App {
         let frame = if self.work.focus {
             egui::Frame::NONE.fill(bg())
         } else {
-            egui::Frame::NONE.fill(bg()).corner_radius(10)
+            egui::Frame::NONE
+                .fill(bg())
+                .corner_radius(10)
                 .stroke(Stroke::new(1., mix(page_bg(), text_strong(), 0.09)))
-                .outer_margin(egui::Margin { left: 0, right: 8, top: 8, bottom: 8 })
+                .outer_margin(egui::Margin {
+                    left: 0,
+                    right: 8,
+                    top: 8,
+                    bottom: 8,
+                })
                 .inner_margin(4)
         };
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
@@ -15199,7 +14234,9 @@ impl eframe::App for App {
             && self.nav_page == NavPage::Home
             && !self.dialog_open()
             && !self.welcome_visible
-            && (!self.prefs.star_pixel || self.pet_flip_at.is_some() || self.pet_pop_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.32))
+            && (!self.prefs.star_pixel
+                || self.pet_flip_at.is_some()
+                || self.pet_pop_at.is_some_and(|t| t.elapsed().as_secs_f32() < 0.32))
             && ctx.input(|i| i.focused)
         {
             ctx.request_repaint_after(Duration::from_millis(48));

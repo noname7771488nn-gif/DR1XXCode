@@ -144,6 +144,10 @@ impl App {
         } else {
             0.
         };
+        if winter::active() {
+            self.winter_home(ui, area, enter, typing);
+            return;
+        }
         let width = (self.composer_rect.width() - 44.).clamp(176., 608.);
         let height = (area.height() - 16.).min(width * 0.24).min(144.);
         let center = pos2(

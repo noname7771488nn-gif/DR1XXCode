@@ -22,6 +22,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 # Windows uses the system TLS stack (schannel) — no C toolchain needed.
 [target.'cfg(windows)'.dependencies]
 reqwest = { version = "0.12", features = ["blocking", "json", "socks"] }
+cpal = "0.16"
+crossbeam-queue = "0.3"
 
 # Linux / macOS use rustls (no OpenSSL headers/libs needed to build).
 [target.'cfg(not(windows))'.dependencies]

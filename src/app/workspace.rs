@@ -651,8 +651,8 @@ impl App {
                         let active =
                             self.current_sid.as_deref() == Some(&s.id) && self.nav_page == NavPage::Home;
                         let running = self.busy && self.current_sid.as_deref() == Some(&s.id);
-                        let hover = ui.rect_contains_pointer(r);
-                        let resp = ui.interact(r, ui.id().with(&s.id), Sense::click());
+                        let resp = ui.interact(r, ui.scope_id().with(&s.id), Sense::click());
+                        let hover = ui.rect_contains_pointer(r) || resp.has_focus();
                         let p = ui.painter();
                         if active || hover {
                             p.rect_filled(
@@ -670,12 +670,21 @@ impl App {
                         } else {
                             s.title.trim()
                         };
-                        let x = r.left() + 12.;
+                        let x = r.left() + 10.;
+                        let draft = self.work.drafts.contains_key(&s.id);
                         if running {
-                            p.circle_filled(pos2(x + 2., r.center().y), 3., accent());
+                            p.circle_filled(pos2(x + 3., r.center().y), 3., accent());
+                        } else if draft {
+                            paint_icon(p, pos2(x + 6., r.center().y), Icon::Edit, text_faint());
                         }
                         let mut text = r;
-                        text.min.x = x + if running { 12. } else { 0. };
+                        text.min.x = x + if running {
+                            12.
+                        } else if draft {
+                            22.
+                        } else {
+                            0.
+                        };
                         text.max.x -= if hover || i == 0 { 36. } else { 12. };
                         line(
                             p,
@@ -693,7 +702,12 @@ impl App {
                         }
                         if resp
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(format!("{}\n{}", title, s.directory))
+                            .on_hover_text(format!(
+                                "{}{}\n{}",
+                                if draft { "Черновик · " } else { "" },
+                                title,
+                                s.directory
+                            ))
                             .clicked()
                         {
                             select = Some(s.id.clone());
@@ -772,7 +786,8 @@ impl App {
                 line(&p, r, &project, FontId::proportional(12.5), text_faint());
                 if ui
                     .interact(r, ui.id().with("projects"), Sense::click())
-                    .on_hover_text("Чаты и проекты")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{} · Чаты и проекты", project))
                     .clicked()
                 {
                     self.sidebar_open = true;
@@ -787,17 +802,20 @@ impl App {
                 start += w + 28.;
             }
             let title = self.current_title();
-            let w = p
-                .layout_no_wrap(title.clone(), FontId::proportional(13.), text_strong())
+            let w = (p
+                .layout_no_wrap(title.clone(), font_semibold(13.), text_strong())
                 .size()
                 .x
+                .ceil()
+                + 2.)
                 .min((end - start).max(12.));
             let r = Rect::from_min_size(pos2(start, cy - 16.), vec2(w, 32.));
-            line(&p, r, &title, FontId::proportional(13.), text_strong());
+            line(&p, r, &title, font_semibold(13.), text_strong());
             if let Some(sid) = &self.current_sid {
                 if ui
                     .interact(r, ui.id().with("copy_sid"), Sense::click())
-                    .on_hover_text("Скопировать ID чата")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(format!("{title}\nСкопировать ID чата"))
                     .clicked()
                 {
                     ui.ctx().copy_text(sid.clone());
