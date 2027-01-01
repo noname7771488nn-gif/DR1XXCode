@@ -669,6 +669,9 @@ struct Worker {
     /// While the engine reloads its config after a provider change, poll the
     /// catalog until the new models show up (or the deadline passes).
     models_reload_until: Option<Instant>,
+    /// Deadline while the engine is (re)building its provider catalog and
+    /// /api/model still returns an empty / opencode-less list.
+    models_warmup_until: Option<Instant>,
     last_models_poll: Option<Instant>,
     current_sid: Option<String>,
     cur_msgs_sig: String,
@@ -743,6 +746,7 @@ impl Worker {
             models_loaded: false,
             models_sig: String::new(),
             models_reload_until: None,
+            models_warmup_until: None,
             last_models_poll: None,
             current_sid: None,
             cur_msgs_sig: String::new(),
@@ -789,6 +793,19 @@ impl Worker {
         self.ensure_engine(true);
         if self.api.is_some() {
             self.load_models();
+            // Registering the desktop MCP server makes the engine rebuild its
+            // provider catalog, and /api/model may briefly answer with an empty
+            // list. Retry here, before the UI starts driving Refresh ticks, so
+            // the catalog and the context-window override settle predictably
+            // at startup instead of depending on UI frame timing.
+            let warm_start = Instant::now();
+            while !self.models_loaded
+                && self.api.is_some()
+                && warm_start.elapsed() < Duration::from_secs(15)
+            {
+                thread::sleep(Duration::from_millis(500));
+                self.load_models();
+            }
             self.refresh_sessions(true);
             self.request_stats();
             self.auto_jb_get();
@@ -886,6 +903,13 @@ impl Worker {
                 }
                 self.desktop_state = Some((true, dir.clone()));
                 self.emit_desktop(true, format!("подключён для папки {dir}"));
+                // Runtime MCP registration makes the engine rebuild its
+                // provider/model catalog: do not freeze the previous or an
+                // empty catalog, poll until it is populated again.
+                self.models_loaded = false;
+                self.models_warmup_until = Some(Instant::now() + Duration::from_secs(25));
+                self.models_sig.clear();
+                self.last_models_poll = None;
             }
             Err(e) => self.emit_desktop(false, format!("ошибка подключения: {e}")),
         }
@@ -1082,6 +1106,7 @@ impl Worker {
         self.health_failures = 0;
         self.models_loaded = false;
         self.models_reload_until = None;
+        self.models_warmup_until = None;
         self.last_models_poll = None;
         self.last_sessions_poll = None;
         self.desktop_state = None;
@@ -1268,21 +1293,26 @@ impl Worker {
             self.emit(Evt::Models(self.free_models.clone()));
             return;
         };
-        // Provider display names (DR1XXCode instead of the engine's own name
-        // for the default `opencode` provider).
-        let mut provider_names: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        if let Ok(provs) = api.providers() {
-            for p in &provs {
-                let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
-                if !pid.is_empty() && !pname.is_empty() {
-                    provider_names.insert(pid.to_string(), pname.to_string());
-                }
-            }
-        }
         match api.models() {
             Ok(list) => {
+                // Provider display names (DR1XXCode instead of the engine's own
+                // name for the default `opencode` provider). Only ask for the
+                // provider list once real models exist: right after the engine
+                // starts or an MCP server is registered, /api/provider can
+                // block while the catalog is being rebuilt.
+                let mut provider_names: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
+                if !list.is_empty() {
+                    if let Ok(provs) = api.providers() {
+                        for p in &provs {
+                            let pid = p.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            let pname = p.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
+                            if !pid.is_empty() && !pname.is_empty() {
+                                provider_names.insert(pid.to_string(), pname.to_string());
+                            }
+                        }
+                    }
+                }
                 self.all_models = list.clone();
                 let mut catalog: Vec<ModelItem> = Vec::new();
                 for m in &list {
@@ -1373,9 +1403,35 @@ impl Worker {
                 let changed = sig != self.models_sig;
                 self.models_sig = sig;
                 self.free_models = models;
-                self.models_loaded = true;
                 if changed {
                     self.emit(Evt::Models(self.free_models.clone()));
+                }
+                // The engine rebuilds its provider catalog asynchronously
+                // (first start, config reload, runtime MCP registration) and
+                // can answer /api/model with an empty list meanwhile. Keep
+                // polling for a grace period instead of freezing that empty
+                // catalog, otherwise the context-window override would never
+                // be applied. Once the deadline passes, settle on whatever the
+                // engine reports (e.g. a config with no `opencode` provider).
+                let now = Instant::now();
+                if list.is_empty() || !has_opencode {
+                    let grace = if list.is_empty() {
+                        Duration::from_secs(25)
+                    } else {
+                        Duration::from_secs(5)
+                    };
+                    let deadline = *self
+                        .models_warmup_until
+                        .get_or_insert_with(|| now + grace);
+                    if now < deadline {
+                        self.models_loaded = false;
+                    } else {
+                        self.models_loaded = true;
+                        self.models_warmup_until = None;
+                    }
+                } else {
+                    self.models_loaded = true;
+                    self.models_warmup_until = None;
                 }
                 // First catalog after (re)connect / model switch: make sure
                 // the context-window override in opencode.json is up to date.
@@ -2485,7 +2541,7 @@ impl Worker {
                         .last_models_poll
                         .map(|t| t.elapsed() >= Duration::from_millis(650))
                         .unwrap_or(true);
-                    if !self.models_loaded || (self.models_reload_until.is_some() && poll_due) {
+                    if poll_due && (!self.models_loaded || self.models_reload_until.is_some()) {
                         self.last_models_poll = Some(Instant::now());
                         self.load_models();
                     }
