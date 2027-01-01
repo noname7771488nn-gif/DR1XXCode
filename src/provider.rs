@@ -133,7 +133,7 @@ fn unique_provider_id(base: &str, taken: &[String]) -> String {
     id
 }
 
-fn read_doc(path: &Path) -> Result<Value, String> {
+pub(crate) fn read_doc(path: &Path) -> Result<Value, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => {
             let text = text.trim_start_matches('\u{feff}');
@@ -150,7 +150,7 @@ fn read_doc(path: &Path) -> Result<Value, String> {
     }
 }
 
-fn write_doc(path: &Path, doc: &Value, backup: bool) -> Result<(), String> {
+pub(crate) fn write_doc(path: &Path, doc: &Value, backup: bool) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("папка конфига: {e}"))?;
     }
@@ -428,4 +428,299 @@ pub fn parse_manual_models(input: &str) -> Vec<String> {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------------------
+// Context window override ("увеличенное окно контекста")
+// ---------------------------------------------------------------------------
+//
+// The engine builds its model catalog from opencode.json and only knows the
+// context limit declared there (built-in opencode models default to 200k).
+// PATCH /api/experimental/config cannot change providers/models, so — exactly
+// like the custom-provider dialog — we merge `providers.<id>.models.<id>.limit`
+// into the config document (with a timestamped backup) and ask the engine to
+// reload. To stay reversible we remember what we replaced and restore it when
+// the user picks another value or turns the override off.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const DEFAULT_CONTEXT_TOKENS: u64 = 1_000_000;
+/// Upper bound accepted from the UI (guards against absurd values).
+pub const MAX_CONTEXT_TOKENS: u64 = 8_000_000;
+
+#[derive(Clone, Debug)]
+pub struct ContextModel {
+    pub provider: String,
+    pub id: String,
+    pub name: String,
+    pub output: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct ContextState {
+    /// `None` in an old/missing file means the boosted default.
+    tokens: Option<u64>,
+    applied_tokens: u64,
+    applied_targets: Vec<String>,
+    /// provider -> model -> previous value (Value::Null when the entry did not exist).
+    previous: BTreeMap<String, BTreeMap<String, Value>>,
+}
+
+fn context_state_path() -> PathBuf {
+    crate::desktop::data_dir().join("context-window.json")
+}
+
+fn read_context_state() -> ContextState {
+    std::fs::read_to_string(context_state_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<ContextState>(raw.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default()
+}
+
+fn write_context_state(state: &ContextState) -> Result<(), String> {
+    let path = context_state_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("папка настроек: {e}"))?;
+    }
+    let mut raw = serde_json::to_vec_pretty(state).map_err(|e| e.to_string())?;
+    raw.push(b'\n');
+    std::fs::write(&path, raw).map_err(|e| format!("context-window.json: {e}"))
+}
+
+/// Configured context window in tokens; 0 disables the override (engine default).
+pub fn context_tokens() -> u64 {
+    read_context_state()
+        .tokens
+        .unwrap_or(DEFAULT_CONTEXT_TOKENS)
+        .min(MAX_CONTEXT_TOKENS)
+}
+
+/// Persist the desired context window without touching opencode.json.
+pub fn set_context_tokens(tokens: u64) -> Result<(), String> {
+    let mut state = read_context_state();
+    state.tokens = Some(tokens.min(MAX_CONTEXT_TOKENS));
+    write_context_state(&state)
+}
+
+/// Merge/remove the context limit override in the engine config.
+/// Returns `Ok(true)` when the config document was rewritten (reload needed).
+pub fn apply_context_override(tokens: u64, models: &[ContextModel]) -> Result<bool, String> {
+    let tokens = tokens.min(MAX_CONTEXT_TOKENS);
+    let mut state = read_context_state();
+    let old_state = state.clone();
+    if tokens > 0 && models.is_empty() {
+        // Catalog not loaded yet — keep the desired value, apply it later.
+        if state.tokens != Some(tokens) {
+            state.tokens = Some(tokens);
+            write_context_state(&state)?;
+        }
+        return Ok(false);
+    }
+    let mut desired_targets: Vec<String> = Vec::new();
+    for m in models {
+        let prov = m.provider.trim();
+        let mid = m.id.trim();
+        if !prov.is_empty() && !mid.is_empty() {
+            let t = format!("{prov}/{mid}");
+            if !desired_targets.iter().any(|x| x == &t) {
+                desired_targets.push(t);
+            }
+        }
+    }
+    if state.tokens == Some(tokens)
+        && state.applied_tokens == tokens
+        && state.applied_targets == desired_targets
+        && (tokens == 0 || !state.previous.is_empty())
+    {
+        return Ok(false);
+    }
+    let path = config_path();
+    let original = read_doc(&path)?;
+    let mut doc = original.clone();
+
+    // 1. Undo the previous override.
+    if !state.previous.is_empty() {
+        if let Some(providers) = doc.get_mut("providers").and_then(|v| v.as_object_mut()) {
+            for (prov, models_prev) in &state.previous {
+                let Some(pobj) = providers.get_mut(prov).and_then(|v| v.as_object_mut()) else {
+                    continue;
+                };
+                let Some(mmap) = pobj.get_mut("models").and_then(|v| v.as_object_mut()) else {
+                    continue;
+                };
+                for (mid, prev) in models_prev {
+                    if prev.is_null() {
+                        mmap.remove(mid);
+                    } else {
+                        mmap.insert(mid.clone(), prev.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Apply the new override to the requested models.
+    let mut previous: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+    let mut targets: Vec<String> = Vec::new();
+    if tokens > 0 {
+        if !doc.get("providers").map(|v| v.is_object()).unwrap_or(false) {
+            doc["providers"] = json!({});
+        }
+        for m in models {
+            let prov = m.provider.trim();
+            let mid = m.id.trim();
+            if prov.is_empty() || mid.is_empty() {
+                continue;
+            }
+            let target = format!("{prov}/{mid}");
+            if targets.iter().any(|t| t == &target) {
+                continue;
+            }
+            targets.push(target);
+            let providers = doc["providers"].as_object_mut().unwrap();
+            let pentry = providers
+                .entry(prov.to_string())
+                .or_insert_with(|| json!({}));
+            if !pentry.is_object() {
+                *pentry = json!({});
+            }
+            let pobj = pentry.as_object_mut().unwrap();
+            if !pobj.get("models").map(|v| v.is_object()).unwrap_or(false) {
+                pobj.insert("models".to_string(), json!({}));
+            }
+            let models_map = pobj.get_mut("models").and_then(|v| v.as_object_mut()).unwrap();
+            let prev = models_map.get(mid).cloned().unwrap_or(Value::Null);
+            let entry = models_map
+                .entry(mid.to_string())
+                .or_insert_with(|| json!({}));
+            if !entry.is_object() {
+                *entry = json!({});
+            }
+            let eobj = entry.as_object_mut().unwrap();
+            let has_name = eobj
+                .get("name")
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            if !has_name && !m.name.trim().is_empty() {
+                eobj.insert("name".to_string(), json!(m.name.trim()));
+            }
+            if !eobj.get("limit").map(|v| v.is_object()).unwrap_or(false) {
+                eobj.insert("limit".to_string(), json!({}));
+            }
+            let limit = eobj.get_mut("limit").and_then(|v| v.as_object_mut()).unwrap();
+            limit.insert("context".to_string(), json!(tokens));
+            let has_output = limit
+                .get("output")
+                .and_then(|v| v.as_u64())
+                .map(|n| n > 0)
+                .unwrap_or(false);
+            if !has_output {
+                limit.insert(
+                    "output".to_string(),
+                    json!(if m.output > 0 { m.output } else { 32_000 }),
+                );
+            }
+            previous
+                .entry(prov.to_string())
+                .or_default()
+                .insert(mid.to_string(), prev);
+        }
+    }
+
+    let changed = doc != original;
+    if changed {
+        write_doc(&path, &doc, true)?;
+    }
+    state.tokens = Some(tokens);
+    state.applied_tokens = tokens;
+    state.applied_targets = targets;
+    state.previous = previous;
+    if serde_json::to_value(&old_state).ok() != serde_json::to_value(&state).ok() {
+        write_context_state(&state)?;
+    }
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod context_override_tests {
+    use super::*;
+
+    #[test]
+    fn context_override_roundtrip_restores_original_config() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "drx-ctx-test-{}-{stamp}",
+            std::process::id()
+        ));
+        let data = root.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let cfg = root.join("opencode.json");
+        let original = json!({
+            "$schema": "https://opencode.ai/config.json",
+            "providers": {
+                "opencode": {
+                    "name": "OpenCode",
+                    "models": {
+                        "m-existing": { "name": "Existing", "limit": { "context": 200000, "output": 16000 } }
+                    }
+                },
+                "testprov": {
+                    "name": "Test",
+                    "models": {
+                        "m-custom": { "name": "Custom", "limit": { "context": 128000, "output": 8000 } }
+                    }
+                }
+            }
+        });
+        std::fs::write(&cfg, serde_json::to_vec_pretty(&original).unwrap()).unwrap();
+
+        let old_cfg = std::env::var_os("OPENCODE_CONFIG");
+        let old_data = std::env::var_os("DR1XXCODE_DATA_DIR");
+        std::env::set_var("OPENCODE_CONFIG", &cfg);
+        std::env::set_var("DR1XXCODE_DATA_DIR", &data);
+
+        let models = vec![
+            ContextModel { provider: "opencode".into(), id: "m-existing".into(), name: "Existing".into(), output: 16000 },
+            ContextModel { provider: "testprov".into(), id: "m-new".into(), name: "New Model".into(), output: 0 },
+        ];
+
+        // Default is 1M when no state file exists.
+        assert_eq!(context_tokens(), DEFAULT_CONTEXT_TOKENS);
+        assert_eq!(apply_context_override(1_000_000, &models), Ok(true));
+        let after = read_doc(&cfg).unwrap();
+        assert_eq!(after.pointer("/providers/opencode/models/m-existing/limit/context"), Some(&json!(1_000_000)));
+        // Existing output limit is preserved.
+        assert_eq!(after.pointer("/providers/opencode/models/m-existing/limit/output"), Some(&json!(16000)));
+        assert_eq!(after.pointer("/providers/testprov/models/m-new/limit/context"), Some(&json!(1_000_000)));
+        assert_eq!(after.pointer("/providers/testprov/models/m-new/limit/output"), Some(&json!(32000)));
+        assert_eq!(after.pointer("/providers/testprov/models/m-new/name"), Some(&json!("New Model")));
+        // Second call with same target/value is a no-op.
+        assert_eq!(apply_context_override(1_000_000, &models), Ok(false));
+        // Changing the value replaces the previous override.
+        assert_eq!(apply_context_override(500_000, &models), Ok(true));
+        let after2 = read_doc(&cfg).unwrap();
+        assert_eq!(after2.pointer("/providers/opencode/models/m-existing/limit/context"), Some(&json!(500_000)));
+        assert_eq!(after2.pointer("/providers/testprov/models/m-new/limit/context"), Some(&json!(500_000)));
+        // Reset removes the new model and restores the original one exactly.
+        assert_eq!(apply_context_override(0, &[]), Ok(true));
+        let restored = read_doc(&cfg).unwrap();
+        assert_eq!(restored, original);
+        // State remembers that the override is off.
+        assert_eq!(context_tokens(), 0);
+        std::fs::remove_dir_all(&root).ok();
+        match old_cfg {
+            Some(v) => std::env::set_var("OPENCODE_CONFIG", v),
+            None => std::env::remove_var("OPENCODE_CONFIG"),
+        }
+        match old_data {
+            Some(v) => std::env::set_var("DR1XXCODE_DATA_DIR", v),
+            None => std::env::remove_var("DR1XXCODE_DATA_DIR"),
+        }
+    }
 }

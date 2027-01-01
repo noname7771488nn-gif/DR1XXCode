@@ -631,6 +631,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "windows",
  "winit",
  "x25519-dalek",
 ]

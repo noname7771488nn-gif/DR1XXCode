@@ -4026,6 +4026,13 @@ pub struct App {
     desktop_confirm: bool,
     desktop_log: Vec<String>,
     desktop_log_at: Option<Instant>,
+    desktop_pending: Option<crate::desktop::PendingRequest>,
+    desktop_stopped: bool,
+    desktop_poll_at: Option<Instant>,
+    delete_all_confirm: bool,
+    delete_all_running: bool,
+    /// Context-window preset waiting for the user's confirmation in the drawer.
+    context_window_confirm: Option<u64>,
 }
 
 impl App {
@@ -4306,6 +4313,12 @@ impl App {
             desktop_confirm: false,
             desktop_log: crate::desktop::read_log(80),
             desktop_log_at: Some(now),
+            desktop_pending: crate::desktop::read_pending(),
+            desktop_stopped: crate::desktop::stop_requested(),
+            desktop_poll_at: Some(now),
+            delete_all_confirm: false,
+            delete_all_running: false,
+            context_window_confirm: None,
         }
     }
 
@@ -4466,6 +4479,47 @@ impl App {
             self.show_toast("Остановлено".to_string());
         }
         self.send_refresh();
+    }
+
+    /// Reset every chat-scoped piece of UI state after the worker deleted all
+    /// sessions on the engine.
+    fn clear_after_delete_all(&mut self) {
+        self.current_sid = None;
+        self.current_dir = None;
+        self.turns.clear();
+        self._last_len = 0;
+        self.last_msg_id = None;
+        self.dispatch_guard_id = None;
+        self.pending_dispatch_session = false;
+        self.busy = false;
+        self.stopping = None;
+        self.busy_since_ms = None;
+        self.prev_busy = false;
+        self.queue.clear();
+        self.queue_paused = false;
+        self.sessions.clear();
+        self.sessions_loaded = true;
+        self.tabs.clear();
+        self.context = None;
+        self.context_loading = false;
+        self.context_failed = false;
+        self.ledger_open.clear();
+        self.expanded_tools.clear();
+        self.expanded_reasoning.clear();
+        self.expanded_thoughts.clear();
+        self.expanded_users.clear();
+        self.expanded_tool_details.clear();
+        self.turn_anim_keys.clear();
+        self.input.clear();
+        self.attachments.clear();
+        self.auto_scroll_pending = false;
+        self.work.clear_all_chats();
+        self.drafts_sig.clear();
+        self.last_drafts_save = Instant::now();
+        self.delete_all_confirm = false;
+        self.sidebar_open = false;
+        self.context_open = false;
+        self.nav_page = NavPage::Home;
     }
 
     fn selected_model(&self) -> Option<&ModelItem> {
@@ -5092,6 +5146,23 @@ impl App {
                         self.show_toast(format!("Импорт чата не удался: {message}"));
                     }
                 }
+                Evt::DeleteAllDone {
+                    ok,
+                    deleted,
+                    failed,
+                    remaining,
+                    message,
+                } => {
+                    self.delete_all_running = false;
+                    if ok {
+                        self.clear_after_delete_all();
+                    }
+                    if failed > 0 || remaining > 0 {
+                        self.show_toast(format!("Не все чаты удалены: {message}"));
+                    } else {
+                        self.show_toast(format!("Все чаты удалены ({deleted})"));
+                    }
+                }
                 Evt::UpdateProgress(pct) => {
                     self.update_downloading = Some(pct);
                 }
@@ -5228,6 +5299,7 @@ impl App {
             || self.warp_open
             || self.sidebar_open
             || self.variant_menu_open
+            || self.delete_all_confirm
     }
 
     fn open_auto_jb_modal(&mut self) {
@@ -5378,6 +5450,9 @@ impl App {
     fn render_desktop_page(&mut self, ui: &mut egui::Ui) {
         let mut toggle: Option<bool> = None;
         let mut clear_log = false;
+        let mut stop_action: Option<bool> = None;
+        let mut decision: Option<(String, String)> = None;
+        let mut revoke_app: Option<String> = None;
         let now = Instant::now();
         if self
             .desktop_log_at
@@ -5386,6 +5461,15 @@ impl App {
         {
             self.desktop_log_at = Some(now);
             self.desktop_log = crate::desktop::read_log(80);
+        }
+        if self
+            .desktop_poll_at
+            .map(|t| now.duration_since(t) >= Duration::from_millis(500))
+            .unwrap_or(true)
+        {
+            self.desktop_poll_at = Some(now);
+            self.desktop_pending = crate::desktop::read_pending();
+            self.desktop_stopped = crate::desktop::stop_requested();
         }
         let state_color = if !self.desktop_enabled {
             text_faint()
@@ -5488,11 +5572,278 @@ impl App {
                                 ui.label(RichText::new(status).size(12.5).color(text_muted()));
                                 ui.add_space(4.0);
                                 ui.label(
-                                    RichText::new("Инструменты: снимок экрана, движение и клики мышью, перетаскивание, прокрутка, ввод текста (включая кириллицу), горячие клавиши, буфер обмена, список окон и фокус, запуск приложений, поиск в интернете (web_search) и чтение страниц и API (web_fetch).")
+                                    RichText::new("Инструменты: дерево элементов окна (UI Automation) со скриншотом и diff, клик по элементу или координатам, ввод текста, клавиши, прокрутка, перетаскивание, запуск и активация окон; плюс поиск в интернете (web_search) и чтение страниц и API (web_fetch).")
                                         .size(12.0)
                                         .color(text_faint()),
                                 );
                             });
+
+                        // ---- Emergency stop + pending permission / confirmation ----
+                        let pending = self.desktop_pending.clone();
+                        let stopped = self.desktop_stopped;
+                        if pending.is_some() || stopped || self.desktop_enabled {
+                            egui::Frame::NONE
+                                .fill(if stopped {
+                                    mix(card(), danger(), 0.12)
+                                } else if pending.is_some() {
+                                    mix(card(), warning(), 0.12)
+                                } else {
+                                    card()
+                                })
+                                .stroke(Stroke::new(
+                                    1.0,
+                                    if stopped {
+                                        mix(border(), danger(), 0.55)
+                                    } else if pending.is_some() {
+                                        mix(border(), warning(), 0.55)
+                                    } else {
+                                        border()
+                                    },
+                                ))
+                                .corner_radius(14)
+                                .inner_margin(egui::Margin::symmetric(18, 14))
+                                .show(ui, |ui| {
+                                    if stopped {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Рабочий стол остановлен")
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(text_strong()),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Снять стоп")
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(text_strong()),
+                                                        )
+                                                        .fill(card2())
+                                                        .stroke(Stroke::new(1.0, border()))
+                                                        .corner_radius(8),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    stop_action = Some(false);
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new("Кнопка «Стоп» нажата: модель не может выполнять действия на рабочем столе, а ожидающие подтверждения отклонены. Снимите стоп, чтобы снова разрешить действия.")
+                                                .size(12.5)
+                                                .color(text_muted()),
+                                        );
+                                    } else if let Some(req) = pending {
+                                        let is_confirm = req.kind == "confirm";
+                                        ui.label(
+                                            RichText::new(if is_confirm {
+                                                "Требуется подтверждение действия"
+                                            } else {
+                                                "Запрос доступа к приложению"
+                                            })
+                                            .size(13.5)
+                                            .strong()
+                                            .color(text_strong()),
+                                        );
+                                        ui.add_space(4.0);
+                                        if !req.title.is_empty() {
+                                            ui.label(
+                                                RichText::new(&req.title)
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(text_strong()),
+                                            );
+                                        }
+                                        let mut meta = String::new();
+                                        if !req.app.is_empty() {
+                                            meta.push_str(&format!("Приложение: {}", req.app));
+                                        }
+                                        if !req.tool.is_empty() {
+                                            if !meta.is_empty() {
+                                                meta.push_str(" · ");
+                                            }
+                                            meta.push_str(&format!("Инструмент: {}", req.tool));
+                                        }
+                                        if !meta.is_empty() {
+                                            ui.label(RichText::new(meta).size(12.0).color(text_muted()));
+                                        }
+                                        if !req.action.is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&req.action)
+                                                        .size(12.0)
+                                                        .color(text_muted()),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                        if !req.detail.is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&req.detail)
+                                                        .size(12.0)
+                                                        .color(text_faint()),
+                                                )
+                                                .wrap(),
+                                            );
+                                        }
+                                        if !req.reason.is_empty() {
+                                            ui.label(
+                                                RichText::new(&req.reason).size(12.0).color(warning()),
+                                            );
+                                        }
+                                        ui.add_space(8.0);
+                                        ui.horizontal(|ui| {
+                                            let id = req.id.clone();
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(if is_confirm {
+                                                            "Подтвердить"
+                                                        } else {
+                                                            "Разрешить один раз"
+                                                        })
+                                                        .size(12.5)
+                                                        .strong()
+                                                        .color(on_accent()),
+                                                    )
+                                                    .fill(accent())
+                                                    .stroke(Stroke::NONE)
+                                                    .corner_radius(8),
+                                                )
+                                                .clicked()
+                                            {
+                                                decision = Some((id.clone(), "once".to_string()));
+                                            }
+                                            if !is_confirm
+                                                && ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Всегда разрешать")
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(text_strong()),
+                                                        )
+                                                        .fill(card2())
+                                                        .stroke(Stroke::new(1.0, border()))
+                                                        .corner_radius(8),
+                                                    )
+                                                    .clicked()
+                                            {
+                                                decision = Some((id.clone(), "always".to_string()));
+                                            }
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("Отклонить").size(12.5),
+                                                    )
+                                                    .corner_radius(8),
+                                                )
+                                                .clicked()
+                                            {
+                                                decision = Some((id.clone(), "deny".to_string()));
+                                            }
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Стоп")
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(on_accent()),
+                                                        )
+                                                        .fill(danger())
+                                                        .stroke(Stroke::NONE)
+                                                        .corner_radius(8),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    stop_action = Some(true);
+                                                }
+                                            });
+                                        });
+                                    } else {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("Аварийный стоп")
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(text_strong()),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new("Стоп")
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(on_accent()),
+                                                        )
+                                                        .fill(danger())
+                                                        .stroke(Stroke::NONE)
+                                                        .corner_radius(8),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    stop_action = Some(true);
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new("Немедленно запрещает модели любые действия на рабочем столе и отклоняет ожидающие подтверждения. Действует до нажатия «Снять стоп».")
+                                                .size(12.5)
+                                                .color(text_muted()),
+                                        );
+                                    }
+                                });
+                        }
+
+                        // ---- Allowed apps ----
+                        let allowed = crate::desktop::allowed_apps();
+                        if !allowed.is_empty() {
+                            egui::Frame::NONE
+                                .fill(card())
+                                .stroke(Stroke::new(1.0, border()))
+                                .corner_radius(14)
+                                .inner_margin(egui::Margin::symmetric(18, 14))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Разрешённые приложения")
+                                            .size(13.5)
+                                            .strong()
+                                            .color(text_strong()),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new("Доступ выдаётся по имени exe-файла. Терминалы, сам DR1XXCode, системные процессы и приложения с правами администратора заблокированы всегда.")
+                                            .size(12.0)
+                                            .color(text_faint()),
+                                    );
+                                    ui.add_space(6.0);
+                                    for app in &allowed {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(app).size(12.5).color(text_muted()).monospace(),
+                                            );
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(RichText::new("Отозвать").size(11.5))
+                                                            .frame(false),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    revoke_app = Some(app.clone());
+                                                }
+                                            });
+                                        });
+                                    }
+                                });
+                        }
 
                         // ---- Confirmation before enabling ----
                         if self.desktop_confirm && !self.desktop_enabled {
@@ -5560,7 +5911,7 @@ impl App {
                                 ui.add_space(6.0);
                                 for (i, tip) in [
                                     "Просто попросите в чате: «посмотри, что у меня на экране», «открой калькулятор и посчитай 128×47», «заполни форму на сайте».",
-                                    "Модель сама вызывает desktop_control_computer_* (снимок экрана → действие → проверка результата), а для интернета — web_search и web_fetch (поиск и чтение страниц без ограничений движка). Ничего настраивать в opencode.json не нужно — сервер подключается к движку во время работы.",
+                                    "Модель сама вызывает инструменты desktop_control_* (состояние окна с деревом элементов → действие по элементу → проверка результата). При первом обращении к приложению появится запрос здесь — разрешите один раз или навсегда; опасные действия (удаление, отправка, установка и т. п.) требуют отдельного подтверждения. Для интернета — web_search и web_fetch. Ничего настраивать в opencode.json не нужно — сервер подключается к движку во время работы.",
                                     "Работает, пока DR1XXCode запущен. Выключите переключатель — движок сразу отключит инструменты, и модель больше не сможет управлять компьютером.",
                                 ]
                                 .iter()
@@ -5673,6 +6024,38 @@ impl App {
             crate::desktop::set_enabled(v);
             self.send(Cmd::DesktopSetEnabled(v));
             self.play_sfx(crate::sound::Sfx::Toggle);
+        }
+        if let Some((id, d)) = decision {
+            if crate::desktop::decide_pending(&id, &d) {
+                self.desktop_pending = crate::desktop::read_pending();
+                self.show_toast(match d.as_str() {
+                    "always" => "Приложение разрешено навсегда".to_string(),
+                    "once" => "Разрешено один раз".to_string(),
+                    _ => "Запрос отклонён".to_string(),
+                });
+                self.desktop_poll_at = Some(Instant::now());
+                self.desktop_log_at = None;
+            }
+        }
+        if let Some(app) = revoke_app {
+            if crate::desktop::revoke_app(&app) {
+                self.show_toast(format!("Доступ отозван: {app}"));
+            }
+        }
+        if let Some(v) = stop_action {
+            if v {
+                crate::desktop::request_stop();
+                self.desktop_stopped = true;
+                self.desktop_pending = None;
+                self.show_toast("Рабочий стол: стоп".to_string());
+                self.play_sfx(crate::sound::Sfx::Click);
+            } else {
+                crate::desktop::clear_stop();
+                self.desktop_stopped = false;
+                self.show_toast("Стоп снят".to_string());
+            }
+            self.desktop_poll_at = Some(Instant::now());
+            self.desktop_log_at = None;
         }
     }
 
@@ -7897,6 +8280,7 @@ impl App {
         let mut select_sid: Option<String> = None;
         let mut new_chat = false;
         let mut close = false;
+        let mut delete_all = false;
         let e = ease_out_cubic(self.sidebar_anim);
         egui::Area::new(egui::Id::new("rune_sidebar"))
             .order(egui::Order::Foreground)
@@ -8046,7 +8430,26 @@ impl App {
                                     }
                                 }
                             });
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let can_delete = !self.sessions.is_empty() && !self.delete_all_running;
+                                let del = egui::Button::new(
+                                    RichText::new(if self.delete_all_running {
+                                        "Удаление чатов…"
+                                    } else {
+                                        "Удалить все чаты"
+                                    })
+                                    .size(11.5)
+                                    .color(if can_delete { danger() } else { text_faint() }),
+                                )
+                                .frame(false);
+                                if ui.add_enabled(can_delete, del).clicked() {
+                                    delete_all = true;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
                         let (fr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
                         ui.painter().rect_filled(fr, 0, border());
                         ui.add_space(6.0);
@@ -8124,8 +8527,114 @@ impl App {
             self.sidebar_open = false;
             self.new_chat();
         }
+        if delete_all {
+            self.sidebar_open = false;
+            self.delete_all_confirm = true;
+            self.play_sfx(crate::sound::Sfx::Open);
+        }
         if let Some(sid) = select_sid {
             self.send(Cmd::SelectSession(sid));
+        }
+    }
+
+    /// Confirmation modal for "Удалить все чаты".
+    fn render_delete_all_modal(&mut self, ctx: &egui::Context) {
+        let screen = ctx.content_rect();
+        let mut confirm = false;
+        let mut cancel = false;
+        egui::Area::new(egui::Id::new("drx_delete_all_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(110));
+                if resp.clicked() {
+                    cancel = true;
+                }
+            });
+        egui::Area::new(egui::Id::new("drx_delete_all_modal"))
+            .order(egui::Order::Tooltip)
+            .anchor(Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                let w = 460.0;
+                egui::Frame::NONE
+                    .fill(card())
+                    .stroke(Stroke::new(1.0, mix(border(), danger(), 0.55)))
+                    .corner_radius(16)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: 28,
+                        spread: 0,
+                        color: Color32::from_black_alpha(60),
+                    })
+                    .inner_margin(egui::Margin::symmetric(22, 20))
+                    .show(ui, |ui| {
+                        ui.set_width(w);
+                        ui.label(
+                            RichText::new("Удалить все чаты?")
+                                .size(16.0)
+                                .strong()
+                                .color(text_strong()),
+                        );
+                        ui.add_space(8.0);
+                        let n = self.sessions.len();
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "Будут безвозвратно удалены все чаты из истории движка{}: сообщения, закрепления, черновики и открытые вкладки. Это действие нельзя отменить.",
+                                    if n > 0 {
+                                        format!(" ({n} в списке)")
+                                    } else {
+                                        String::new()
+                                    }
+                                ))
+                                .size(12.5)
+                                .color(text_muted()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            let del = egui::Button::new(
+                                RichText::new(if self.delete_all_running {
+                                    "Удаление…"
+                                } else {
+                                    "Удалить все"
+                                })
+                                .size(12.5)
+                                .strong()
+                                .color(on_accent()),
+                            )
+                            .fill(danger())
+                            .stroke(Stroke::NONE)
+                            .corner_radius(8);
+                            if ui.add_enabled(!self.delete_all_running, del).clicked() {
+                                confirm = true;
+                            }
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Отмена").size(12.5))
+                                        .corner_radius(8),
+                                )
+                                .clicked()
+                            {
+                                cancel = true;
+                            }
+                        });
+                    });
+            });
+        if confirm {
+            self.delete_all_confirm = false;
+            if !self.delete_all_running {
+                self.delete_all_running = true;
+                self.busy = false;
+                self.stopping = None;
+                self.queue.clear();
+                self.send(Cmd::DeleteAllSessions);
+                self.show_toast("Удаляем все чаты…".to_string());
+            }
+        } else if cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.delete_all_confirm = false;
         }
     }
 
@@ -16862,6 +17371,7 @@ impl App {
         #[derive(Clone)]
         enum PalAct {
             NewChat,
+            DeleteAllChats,
             Page(NavPage),
             Appearance,
             NextTheme,
@@ -16923,6 +17433,12 @@ impl App {
         };
         let mut commands: Vec<(PalAct, &str, String, Icon)> = vec![
             (PalAct::NewChat, "Новый чат", "Ctrl + N".to_string(), Icon::Plus),
+            (
+                PalAct::DeleteAllChats,
+                "Удалить все чаты",
+                "Очистить всю историю без возможности отмены".to_string(),
+                Icon::Info,
+            ),
             (
                 PalAct::Page(NavPage::Home),
                 "Вернуться в чат",
@@ -17326,6 +17842,10 @@ impl App {
             self.palette_open = false;
             match act {
                 PalAct::NewChat => self.new_chat(),
+                PalAct::DeleteAllChats => {
+                    self.delete_all_confirm = true;
+                    self.play_sfx(crate::sound::Sfx::Open);
+                }
                 PalAct::Settings => self.settings(),
                 PalAct::Sound | PalAct::Motion => {
                     self.star_tab = if matches!(act, PalAct::Sound) { 1 } else { 2 };
@@ -18089,6 +18609,9 @@ impl eframe::App for App {
         }
         if self.sidebar_open {
             self.render_sidebar_drawer(&ctx);
+        }
+        if self.delete_all_confirm {
+            self.render_delete_all_modal(&ctx);
         }
         if self.warp_open {
             self.render_warp_modal(&ctx);

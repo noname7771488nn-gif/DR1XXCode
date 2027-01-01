@@ -109,13 +109,13 @@ impl Api {
     }
 
     pub fn ping(&self) -> bool {
+        self.ping_within(Duration::from_millis(2500))
+    }
+
+    /// Health check with a caller-chosen timeout (short for the worker loop).
+    pub fn ping_within(&self, timeout: Duration) -> bool {
         matches!(
-            self.request(
-                Method::GET,
-                "/api/info",
-                None,
-                Some(Duration::from_millis(2500))
-            ),
+            self.request(Method::GET, "/api/info", None, Some(timeout)),
             Ok((s, _)) if (200..300).contains(&s)
         )
     }
@@ -127,6 +127,56 @@ impl Api {
     pub fn sessions(&self) -> Result<Vec<Value>, String> {
         let v = self.get_t("/api/session?order=desc&limit=100", Duration::from_secs(6))?;
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
+    }
+
+    /// One page of sessions (newest first) plus the opaque cursor for the next page.
+    pub fn sessions_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<(Vec<Value>, Option<String>), String> {
+        let mut path = format!(
+            "/api/session?order=desc&limit={}",
+            limit.clamp(1, 200)
+        );
+        if let Some(c) = cursor.filter(|c| !c.trim().is_empty()) {
+            path.push_str("&cursor=");
+            path.push_str(&enc(c));
+        }
+        let v = self.get_t(&path, Duration::from_secs(10))?;
+        let data = v
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let next = v
+            .pointer("/cursor/next")
+            .and_then(|c| c.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        Ok((data, next))
+    }
+
+    /// Walk every session page using the engine cursor (no 50/100 item cap).
+    pub fn all_sessions(&self) -> Result<Vec<Value>, String> {
+        let mut out: Vec<Value> = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = std::collections::HashSet::new();
+        for _ in 0..500 {
+            let (page, next) = self.sessions_page(cursor.as_deref(), 100)?;
+            for s in page {
+                let id = s.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if !id.is_empty() && seen_ids.insert(id) {
+                    out.push(s);
+                }
+            }
+            match next {
+                Some(c) if seen_cursors.insert(c.clone()) => cursor = Some(c),
+                _ => break,
+            }
+        }
+        Ok(out)
     }
 
     /// Aggregate usage statistics across all sessions (`from=0` = all time).

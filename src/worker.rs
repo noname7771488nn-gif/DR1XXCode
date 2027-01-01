@@ -300,6 +300,18 @@ pub enum Cmd {
     DesktopSetEnabled(bool),
     /// Force re-registering the desktop MCP server for the current directory.
     DesktopSync,
+    /// Delete every chat stored by the engine (paginates all session pages).
+    DeleteAllSessions,
+    /// Internal: background delete-all job finished.
+    DeleteAllDone {
+        ok: bool,
+        deleted: usize,
+        failed: usize,
+        remaining: usize,
+        message: String,
+    },
+    /// Change the context window override (0 = engine default).
+    SetContextWindow(u64),
     Shutdown,
 }
 
@@ -427,6 +439,14 @@ pub enum Evt {
         sid: Option<String>,
         message: String,
     },
+    /// "Delete all chats" finished.
+    DeleteAllDone {
+        ok: bool,
+        deleted: usize,
+        failed: usize,
+        remaining: usize,
+        message: String,
+    },
     /// The installer was launched; the app should close now.
     UpdateReady {
         version: String,
@@ -439,7 +459,35 @@ pub enum Evt {
 pub struct SharedCtl {
     pub api: Mutex<Option<Api>>,
     pub sid: Mutex<Option<String>>,
+    /// PID of the engine child spawned by this app (None for attached engines).
+    pub engine_pid: Mutex<Option<u32>>,
+    /// Whether the current engine process belongs to us and can be restarted.
+    pub engine_owned: AtomicBool,
+    /// Set by the urgent-stop thread when the engine had to be killed; the
+    /// worker picks it up on its next tick and reconnects/respawns.
+    pub force_restart: AtomicBool,
 }
+
+#[cfg(windows)]
+fn terminate_process(pid: u32) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+        fn TerminateProcess(handle: *mut core::ffi::c_void, code: u32) -> i32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !h.is_null() {
+            let _ = TerminateProcess(h, 1);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn terminate_process(_pid: u32) {}
 
 pub struct Backend {
     pub tx: Sender<Cmd>,
@@ -475,6 +523,7 @@ pub fn start() -> Backend {
                 thread::spawn(move || {
                     let api = ctl.api.lock().ok().and_then(|g| g.clone());
                     let sid = ctl.sid.lock().ok().and_then(|g| g.clone());
+                    let had_target = api.is_some() && sid.is_some();
                     let res = match (api, sid) {
                         (Some(api), Some(sid)) => api.interrupt(&sid),
                         _ => Err("движок или чат ещё не готовы".to_string()),
@@ -484,10 +533,32 @@ pub fn start() -> Backend {
                             ok: true,
                             message: String::new(),
                         },
-                        Err(e) => Evt::StopResult {
-                            ok: false,
-                            message: e,
-                        },
+                        Err(e) => {
+                            // A hung engine never answers /interrupt. If the
+                            // request failed (timeout / broken connection)
+                            // rather than being rejected by the engine, force
+                            // a restart so the chat and UI cannot stay stuck.
+                            let rejected = e.starts_with("HTTP 4");
+                            if had_target && !rejected {
+                                ctl.force_restart.store(true, Ordering::SeqCst);
+                                let owned = ctl.engine_owned.load(Ordering::SeqCst);
+                                let pid = ctl.engine_pid.lock().ok().and_then(|g| *g);
+                                if owned {
+                                    if let Some(pid) = pid {
+                                        terminate_process(pid);
+                                    }
+                                }
+                                Evt::StopResult {
+                                    ok: true,
+                                    message: String::new(),
+                                }
+                            } else {
+                                Evt::StopResult {
+                                    ok: false,
+                                    message: e,
+                                }
+                            }
+                        }
                     };
                     let _ = evt_tx.send(evt);
                 });
@@ -630,6 +701,14 @@ struct Worker {
     desktop_last_emit: Option<(bool, bool, String)>,
     /// Pending `import-chat.json` import was started this run.
     import_started: bool,
+    /// Engine liveness watchdog.
+    last_health: Option<Instant>,
+    health_failures: u32,
+    /// After an engine (re)connect no turn can be running yet: ignore stale
+    /// "busy" tails in persisted messages until the user sends a prompt.
+    ignore_stale_busy: bool,
+    /// Background "delete all chats" job is running.
+    delete_all_running: bool,
 }
 
 impl Worker {
@@ -696,6 +775,10 @@ impl Worker {
             desktop_last_try: None,
             desktop_last_emit: None,
             import_started: false,
+            last_health: None,
+            health_failures: 0,
+            ignore_stale_busy: true,
+            delete_all_running: false,
         }
     }
 
@@ -936,8 +1019,20 @@ impl Worker {
                 if let Ok(mut g) = self.ctl.api.lock() {
                     *g = Some(e.api.clone());
                 }
+                if let Ok(mut g) = self.ctl.engine_pid.lock() {
+                    *g = e.pid();
+                }
+                self.ctl.engine_owned.store(e.owned, Ordering::SeqCst);
+                self.ctl.force_restart.store(false, Ordering::SeqCst);
                 self.engine = Some(e);
                 self.engine_last_err = None;
+                self.health_failures = 0;
+                self.last_health = Some(Instant::now());
+                // A freshly connected/spawned engine has no active turn for
+                // this chat yet; persisted assistant/tool tails can otherwise
+                // look "busy" forever after a crash or app restart.
+                self.ignore_stale_busy = true;
+                self.cur_msgs_sig.clear();
                 self.emit(Evt::EngineStatus { ok: true, text });
                 // Runtime MCP registrations do not survive an engine restart.
                 self.desktop_state = None;
@@ -947,6 +1042,13 @@ impl Worker {
                 self.kick_import();
             }
             Err(e) => {
+                if let Ok(mut g) = self.ctl.engine_pid.lock() {
+                    *g = None;
+                }
+                self.ctl.engine_owned.store(false, Ordering::SeqCst);
+                if let Ok(mut g) = self.ctl.api.lock() {
+                    *g = None;
+                }
                 if self.engine_last_err.as_deref() != Some(e.as_str()) {
                     self.engine_last_err = Some(e.clone());
                     self.emit(Evt::EngineStatus {
@@ -956,6 +1058,209 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Drop the current engine connection (killing the owned process) and
+    /// reconnect/respawn it, restoring MCP registration and the chat view.
+    fn restart_engine(&mut self, reason: &str) {
+        if let Ok(mut g) = self.ctl.api.lock() {
+            *g = None;
+        }
+        if let Ok(mut g) = self.ctl.engine_pid.lock() {
+            *g = None;
+        }
+        self.ctl.engine_owned.store(false, Ordering::SeqCst);
+        self.ctl.force_restart.store(false, Ordering::SeqCst);
+        self.api = None;
+        // Dropping an owned Engine kills its child process.
+        if let Some(engine) = self.engine.take() {
+            drop(engine);
+        }
+        self.engine_last_err = None;
+        self.last_engine_try = None;
+        self.last_health = None;
+        self.health_failures = 0;
+        self.models_loaded = false;
+        self.models_reload_until = None;
+        self.last_models_poll = None;
+        self.last_sessions_poll = None;
+        self.desktop_state = None;
+        self.desktop_dirs.clear();
+        self.desktop_last_try = None;
+        self.ignore_stale_busy = true;
+        self.cur_msgs_sig.clear();
+        self.emit(Evt::Toast(format!("Перезапуск движка: {reason}")));
+        self.ensure_engine(true);
+        if self.api.is_some() {
+            self.load_models();
+            self.refresh_sessions(true);
+        }
+    }
+
+    /// Periodic liveness check: respawns a dead/hung engine and honours the
+    /// forced restart requested by the urgent-stop thread.
+    fn check_engine_health(&mut self) {
+        if self.ctl.force_restart.swap(false, Ordering::SeqCst) {
+            self.restart_engine("остановка при неотвечающем движке");
+            return;
+        }
+        if self.engine.is_none() {
+            self.ensure_engine(false);
+            if self.api.is_some() {
+                self.load_models();
+                self.refresh_sessions(true);
+            }
+            return;
+        }
+        if let Some(t) = self.last_health {
+            if t.elapsed() < Duration::from_millis(2200) {
+                return;
+            }
+        }
+        self.last_health = Some(Instant::now());
+        let exited = self
+            .engine
+            .as_mut()
+            .map(|e| e.has_exited())
+            .unwrap_or(true);
+        let alive = match self.api.clone() {
+            Some(api) => api.ping_within(Duration::from_millis(1500)),
+            None => false,
+        };
+        if exited || !alive {
+            self.health_failures += 1;
+            if exited || self.health_failures >= 2 {
+                self.restart_engine(if exited {
+                    "процесс движка завершился"
+                } else {
+                    "движок не отвечает"
+                });
+            }
+        } else {
+            self.health_failures = 0;
+        }
+    }
+
+    /// Keep the engine model catalog in sync with the context-window setting.
+    fn sync_context_window(&mut self) {
+        let tokens = crate::provider::context_tokens();
+        let cur = self.cur_model.as_ref();
+        let cur_id = cur.and_then(|m| m.get("id")).and_then(|v| v.as_str()).unwrap_or("");
+        let cur_prov = cur
+            .and_then(|m| m.get("providerID"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let mut targets: Vec<crate::provider::ContextModel> = Vec::new();
+        for m in &self.all_models {
+            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let prov = m.get("providerID").and_then(|v| v.as_str()).unwrap_or("");
+            if id.is_empty() || prov.is_empty() {
+                continue;
+            }
+            let is_cur = !cur_id.is_empty() && id == cur_id && (cur_prov.is_empty() || prov == cur_prov);
+            if prov == "opencode" || is_cur {
+                targets.push(crate::provider::ContextModel {
+                    provider: prov.to_string(),
+                    id: id.to_string(),
+                    name: m.get("name").and_then(|v| v.as_str()).unwrap_or(id).to_string(),
+                    output: m.pointer("/limit/output").and_then(|v| v.as_u64()).unwrap_or(32_000),
+                });
+            }
+        }
+        if targets.is_empty() && tokens > 0 {
+            return;
+        }
+        match crate::provider::apply_context_override(tokens, &targets) {
+            Ok(true) => {
+                self.models_sig.clear();
+                self.models_reload_until = Some(Instant::now() + Duration::from_secs(10));
+                self.last_models_poll = None;
+                if let Some(api) = self.api.clone() {
+                    if let Err(e) = api.reload_locations() {
+                        self.toast_throttled(format!("Окно контекста: {e}"));
+                    }
+                }
+                self.last_context_sig.clear();
+                if let Some(sid) = self.context_sid.clone() {
+                    self.emit_context(&sid, false);
+                }
+            }
+            Ok(false) => {}
+            Err(e) => self.toast_throttled(format!("Окно контекста: {e}")),
+        }
+    }
+
+    /// Run "delete all chats" in the background so the worker keeps polling.
+    fn start_delete_all(&mut self) {
+        if self.delete_all_running {
+            return;
+        }
+        let Some(api) = self.api.clone() else {
+            self.emit(Evt::DeleteAllDone {
+                ok: false,
+                deleted: 0,
+                failed: 0,
+                remaining: 0,
+                message: "Движок недоступен.".to_string(),
+            });
+            return;
+        };
+        self.delete_all_running = true;
+        let cmd_tx = self.cmd_tx.clone();
+        let cur = self.current_sid.clone();
+        thread::spawn(move || {
+            if let Some(sid) = cur {
+                let _ = api.interrupt(&sid);
+            }
+            let sessions = match api.all_sessions() {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = cmd_tx.send(Cmd::DeleteAllDone {
+                        ok: false,
+                        deleted: 0,
+                        failed: 0,
+                        remaining: 0,
+                        message: e,
+                    });
+                    return;
+                }
+            };
+            let ids: Vec<String> = sessions
+                .iter()
+                .filter_map(|s| s.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .collect();
+            let total = ids.len();
+            let mut deleted = 0usize;
+            let mut failed = 0usize;
+            let mut first_err = String::new();
+            for sid in ids {
+                match api.delete_session(&sid) {
+                    Ok(()) => deleted += 1,
+                    Err(e) if e.starts_with("HTTP 404") => deleted += 1,
+                    Err(e) => {
+                        failed += 1;
+                        if first_err.is_empty() {
+                            first_err = e;
+                        }
+                    }
+                }
+            }
+            let remaining = api.all_sessions().map(|v| v.len()).unwrap_or(failed);
+            let message = if failed == 0 && remaining == 0 {
+                format!("Удалено чатов: {deleted}")
+            } else if !first_err.is_empty() {
+                format!("Удалено: {deleted} из {total}, ошибок: {failed} ({first_err})")
+            } else {
+                format!("Удалено: {deleted} из {total}, осталось: {remaining}")
+            };
+            let _ = cmd_tx.send(Cmd::DeleteAllDone {
+                ok: failed == 0 && remaining == 0,
+                deleted,
+                failed,
+                remaining,
+                message,
+            });
+        });
     }
 
     fn load_models(&mut self) {
@@ -1010,10 +1315,16 @@ impl Worker {
                         })
                         .unwrap_or_default();
                     let value = json!({ "id": id, "providerID": provider });
-                    let limit = m
+                    let engine_limit = m
                         .pointer("/limit/context")
                         .and_then(|v| v.as_u64())
                         .unwrap_or(200_000);
+                    let override_tokens = crate::provider::context_tokens();
+                    let limit = if override_tokens > 0 {
+                        override_tokens
+                    } else {
+                        engine_limit
+                    };
                     let latest = m.get("latest").and_then(|v| v.as_bool()).unwrap_or(false);
                     catalog.push(ModelItem {
                         label: name.to_string(),
@@ -1066,6 +1377,9 @@ impl Worker {
                 if changed {
                     self.emit(Evt::Models(self.free_models.clone()));
                 }
+                // First catalog after (re)connect / model switch: make sure
+                // the context-window override in opencode.json is up to date.
+                self.sync_context_window();
             }
             Err(e) => {
                 if self.free_models.is_empty() {
@@ -1169,10 +1483,26 @@ impl Worker {
                 return false;
             }
         };
-        let busy = raw
+        let msg_busy = raw
             .last()
             .map(|m| m.get("type").and_then(|v| v.as_str()) != Some("idle"))
             .unwrap_or(false);
+        let time_busy = session
+            .pointer("/time/busy")
+            .and_then(|v| v.as_f64())
+            .map(|b| {
+                let idle = session
+                    .pointer("/time/idle")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                b > idle
+            })
+            .unwrap_or(false);
+        let busy = if self.ignore_stale_busy {
+            false
+        } else {
+            msg_busy || time_busy
+        };
         let sig = messages_sig(&raw, busy);
         if sig != self.cur_msgs_sig {
             let was_busy = self.cur_busy;
@@ -2007,6 +2337,7 @@ impl Worker {
     }
 
     fn limit_for_session(&self, session: &Value) -> (Option<u64>, Option<String>) {
+        let override_tokens = crate::provider::context_tokens();
         let model = session
             .get("model")
             .filter(|m| m.is_object())
@@ -2046,14 +2377,27 @@ impl Worker {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string());
                 if limit.is_some() || name.is_some() {
-                    return (limit, name);
+                    let effective = if override_tokens > 0 {
+                        Some(override_tokens)
+                    } else {
+                        limit
+                    };
+                    return (effective, name);
                 }
             }
         }
         for m in &self.free_models {
             if m.id == id || m.id == short_id {
-                return (Some(m.context_limit), Some(m.label.clone()));
+                let effective = if override_tokens > 0 {
+                    override_tokens
+                } else {
+                    m.context_limit
+                };
+                return (Some(effective), Some(m.label.clone()));
             }
+        }
+        if override_tokens > 0 {
+            return (Some(override_tokens), None);
         }
         (None, None)
     }
@@ -2126,13 +2470,7 @@ impl Worker {
                 });
             }
             Cmd::Refresh => {
-                if self.engine.is_none() {
-                    self.ensure_engine(false);
-                    if self.api.is_some() {
-                        self.load_models();
-                        self.refresh_sessions(true);
-                    }
-                }
+                self.check_engine_health();
                 if self.api.is_some() {
                     if !self.auto_jb_synced {
                         self.auto_jb_get();
@@ -2216,6 +2554,7 @@ impl Worker {
                     directory,
                 });
                 self.refresh_current();
+                self.sync_context_window();
             }
             Cmd::NewSession(model) => {
                 let Some(api) = self.api.clone() else {
@@ -2321,6 +2660,9 @@ impl Worker {
                         self.cur_model = Some(model.clone());
                     }
                 }
+                // A real turn is starting: stop suppressing persisted busy flags.
+                self.ignore_stale_busy = false;
+                self.cur_msgs_sig.clear();
                 match api.prompt_with_files(&sid, &text, &files) {
                     Ok(_) => {
                         self.cur_msgs_sig.clear();
@@ -2412,6 +2754,67 @@ impl Worker {
             Cmd::SetModel(model) => {
                 self.cur_model = Some(model.clone());
                 self.refresh_warp();
+                self.sync_context_window();
+            }
+            Cmd::DeleteAllSessions => self.start_delete_all(),
+            Cmd::DeleteAllDone {
+                ok,
+                deleted,
+                failed,
+                remaining,
+                message,
+            } => {
+                self.delete_all_running = false;
+                if ok {
+                    self.set_current(None);
+                    self.cur_msgs_sig.clear();
+                    self.cur_busy = false;
+                    self.cur_messages.clear();
+                    self.cur_model = None;
+                    self.cur_directory = None;
+                    self.context_sid = None;
+                    self.last_context_sig.clear();
+                    self.last_auto_limit_id = None;
+                    self.last_sessions_poll = Some(Instant::now());
+                    self.sessions.clear();
+                    self.sessions_sig = "deleted-all".to_string();
+                    self.emit(Evt::Sessions(Vec::new()));
+                    self.emit(Evt::Current {
+                        sid: String::new(),
+                        messages: Vec::new(),
+                        busy: false,
+                    });
+                } else {
+                    self.last_sessions_poll = None;
+                    self.refresh_sessions(true);
+                }
+                self.emit(Evt::DeleteAllDone {
+                    ok,
+                    deleted,
+                    failed,
+                    remaining,
+                    message,
+                });
+            }
+            Cmd::SetContextWindow(tokens) => {
+                match crate::provider::set_context_tokens(tokens) {
+                    Ok(()) => {
+                        self.sync_context_window();
+                        self.last_context_sig.clear();
+                        if let Some(sid) = self.context_sid.clone() {
+                            self.emit_context(&sid, false);
+                        }
+                        self.emit(Evt::Toast(if tokens == 0 {
+                            "Окно контекста: значение движка по умолчанию".to_string()
+                        } else {
+                            format!(
+                                "Окно контекста: {} токенов (запросы тяжелее; при ошибке переполнения контекста — «Сброс»)",
+                                tokens
+                            )
+                        }));
+                    }
+                    Err(e) => self.emit(Evt::Toast(format!("Окно контекста: {e}"))),
+                }
             }
             Cmd::LoadContext { sid } => {
                 let sid = sid.or_else(|| self.current_sid.clone());

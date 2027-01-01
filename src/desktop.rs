@@ -38,23 +38,194 @@ fn log_path() -> std::path::PathBuf {
     data_dir().join("desktop-control.log")
 }
 
+fn pending_path() -> std::path::PathBuf {
+    data_dir().join("desktop-control-pending.json")
+}
+
+fn decision_path() -> std::path::PathBuf {
+    data_dir().join("desktop-control-decision.json")
+}
+
+fn stop_path() -> std::path::PathBuf {
+    data_dir().join("desktop-control-stop.json")
+}
+
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct DesktopSettings {
+    enabled: Option<bool>,
+    /// Executable basenames (lowercase) the user allowed ("Always allow").
+    allowed_apps: Vec<String>,
+}
+
+fn read_settings() -> DesktopSettings {
+    std::fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|raw| {
+            serde_json::from_str::<DesktopSettings>(raw.trim_start_matches('\u{feff}')).ok()
+        })
+        .unwrap_or(DesktopSettings {
+            enabled: None,
+            allowed_apps: Vec::new(),
+        })
+}
+
+fn write_settings(settings: &DesktopSettings) -> Result<(), String> {
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("папка настроек: {e}"))?;
+    let mut data = serde_json::to_vec_pretty(settings).map_err(|e| e.to_string())?;
+    data.push(b'\n');
+    std::fs::write(settings_path(), data).map_err(|e| format!("desktop-control.json: {e}"))
+}
+
 /// Desktop control is on by default; users can switch it off in the
 /// "Рабочий стол" page of DR1XXCode.
 pub fn is_enabled() -> bool {
-    std::fs::read_to_string(settings_path())
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()))
-        .unwrap_or(true)
+    read_settings().enabled.unwrap_or(true)
 }
 
 pub fn set_enabled(enabled: bool) {
+    let mut settings = read_settings();
+    settings.enabled = Some(enabled);
+    let _ = write_settings(&settings);
+}
+
+/// Apps the user permanently allowed ("Always allow").
+pub fn allowed_apps() -> Vec<String> {
+    let mut list = read_settings().allowed_apps;
+    list.sort();
+    list.dedup();
+    list
+}
+
+pub fn allow_app(app: &str) {
+    let app = app.trim().to_lowercase();
+    if app.is_empty() {
+        return;
+    }
+    let mut settings = read_settings();
+    if !settings.allowed_apps.iter().any(|a| a == &app) {
+        settings.allowed_apps.push(app);
+        let _ = write_settings(&settings);
+    }
+}
+
+pub fn is_app_allowed(app: &str) -> bool {
+    let app = app.trim().to_lowercase();
+    read_settings().allowed_apps.iter().any(|a| a == &app)
+}
+
+/// Revoke a permanent app permission. Returns true when it was present.
+pub fn revoke_app(app: &str) -> bool {
+    let app = app.trim().to_lowercase();
+    let mut settings = read_settings();
+    let before = settings.allowed_apps.len();
+    settings.allowed_apps.retain(|a| a != &app);
+    let removed = settings.allowed_apps.len() != before;
+    if removed {
+        let _ = write_settings(&settings);
+    }
+    removed
+}
+
+/// A permission / dangerous-action prompt waiting for the user's decision in
+/// the DR1XXCode "Рабочий стол" page.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PendingRequest {
+    pub id: String,
+    /// "permission" (first access to an app) or "confirm" (dangerous action).
+    pub kind: String,
+    pub app: String,
+    pub title: String,
+    pub tool: String,
+    pub action: String,
+    pub detail: String,
+    pub reason: String,
+    pub created_ms: u64,
+}
+
+/// Currently pending prompt (ignored when older than 10 minutes).
+pub fn read_pending() -> Option<PendingRequest> {
+    let raw = std::fs::read_to_string(pending_path()).ok()?;
+    let req: PendingRequest =
+        serde_json::from_str(raw.trim_start_matches('\u{feff}')).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if req.created_ms > 0 && now.saturating_sub(req.created_ms) > 10 * 60 * 1000 {
+        return None;
+    }
+    if req.id.is_empty() {
+        return None;
+    }
+    Some(req)
+}
+
+fn write_decision(id: &str, decision: &str) {
     let dir = data_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let body = json!({ "enabled": enabled });
-    if let Ok(data) = serde_json::to_vec_pretty(&body) {
-        let _ = std::fs::write(settings_path(), data);
+    let body = json!({
+        "id": id,
+        "decision": decision,
+        "ts_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+    });
+    if let Ok(data) = serde_json::to_vec(&body) {
+        let _ = std::fs::write(decision_path(), data);
     }
+}
+
+/// Answer a pending prompt from the UI: "once", "always" or "deny".
+pub fn decide_pending(id: &str, decision: &str) -> bool {
+    let Some(req) = read_pending() else {
+        return false;
+    };
+    if req.id != id {
+        return false;
+    }
+    if decision == "always" && req.kind == "permission" && !req.app.is_empty() {
+        allow_app(&req.app);
+    }
+    write_decision(id, decision);
+    true
+}
+
+/// Emergency stop: blocks further desktop tool calls and aborts any pending
+/// permission prompt immediately.
+pub fn request_stop() {
+    let dir = data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let body = json!({
+        "stopped": true,
+        "ts_ms": std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0),
+    });
+    if let Ok(data) = serde_json::to_vec(&body) {
+        let _ = std::fs::write(stop_path(), data);
+    }
+    if let Some(req) = read_pending() {
+        write_decision(&req.id, "deny");
+    }
+}
+
+pub fn stop_requested() -> bool {
+    stop_path().exists()
+}
+
+pub fn stop_ts_ms() -> Option<u64> {
+    let raw = std::fs::read_to_string(stop_path()).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    v.get("ts_ms").and_then(|x| x.as_u64())
+}
+
+pub fn clear_stop() {
+    let _ = std::fs::remove_file(stop_path());
 }
 
 /// Last `limit` lines of the desktop-control activity log (newest last).
@@ -249,7 +420,7 @@ fn handle_rpc(req: &Value) -> Option<Value> {
     }
 }
 
-const INSTRUCTIONS: &str = "Desktop control for the user's real computer. ALWAYS start with desktop_control_computer_screenshot to see the current screen; coordinates are physical screen pixels of the virtual desktop (origin top-left of the primary monitor, negative values are possible on multi-monitor setups). After every action take a fresh screenshot (the action tools do it automatically unless screenshot=false) and verify the result before the next step. Prefer keyboard shortcuts and clipboard paste (desktop_control_computer_clipboard_set + desktop_control_computer_key ctrl+v) for long or non-ASCII text. Wait briefly (desktop_control_computer_wait) for slow apps or page loads. If an action seems to have no effect, the target window may be elevated (run as administrator) or unfocused: call desktop_control_computer_focus_window first. Do not use shell commands to simulate GUI input; use these tools. You also have direct internet access: web_search finds pages and web_fetch opens any URL and returns its readable text (use them for current facts, docs, prices, news or downloads).";
+const INSTRUCTIONS: &str = "Desktop control for the user's real computer (Codex-style, Windows UI Automation). PREFERRED WORKFLOW: 1) desktop_control_list_windows or desktop_control_list_apps to find the target window (handle or title substring). 2) desktop_control_get_window_state(window=handle or title substring) — returns a screenshot of that window plus its UI Automation tree with [index] numbers, roles, names, values, states and a diff against the previous snapshot. 3) Act on the window: desktop_control_click(element_index=...) (or x/y in window-relative pixels), desktop_control_type_text(text=..., element_index=..., submit=...), desktop_control_press_key(keys=\"ctrl+s\"), desktop_control_scroll(element_index=... or x/y), desktop_control_drag(from_x/from_y/to_x/to_y), desktop_control_set_value(element_index, value), desktop_control_perform_secondary_action(element_index, action=toggle|expand|collapse|select|invoke|default|scroll_into_view|focus), desktop_control_activate_window, desktop_control_launch_app(target). 4) After every action call desktop_control_get_window_state again and verify the change before the next step; indices are valid only for the latest snapshot of that window. x/y in click/drag/scroll are window-relative pixels; bounds in the tree are screen pixels. PERMISSIONS: the first access to any app asks the user in DR1XXCode (Рабочий стол) within 60 s; if the user denies, presses Стоп or the request times out — do not retry, tell the user. Terminals, shells, scripts, DR1XXCode itself and its engine, critical system processes, elevated (administrator) apps and unknown processes are always blocked. Dangerous actions (Delete/Remove/Send/Pay/Install/Confirm/Allow/Reset/Uninstall etc.) and launching unknown executables require a separate confirmation. The legacy desktop_control_computer_* tools (screen pixels, virtual desktop origin, SendInput) still work; prefer the window tools above. Never use shell commands to simulate GUI input. Internet: web_search finds pages and web_fetch opens any URL and returns its readable text.";
 
 fn schema_str(desc: &str) -> Value {
     json!({ "type": "string", "description": desc })
@@ -403,7 +574,7 @@ fn tool_defs() -> Value {
         },
         {
             "name": "computer_launch",
-            "description": "Launch an application, open a file/URL or run a document with the shell. Examples: target=\"notepad\", \"calc\", \"cmd\", \"explorer.exe\", \"https://example.com\", \"C:\\\\path\\\\app.exe\" with optional args.",
+            "description": "Legacy screen-level launcher: open an application, file or URL with the shell. Examples: target=\"notepad\", \"calc\", \"https://example.com\", \"C:\\\\path\\\\app.exe\" with optional args. Terminals, shells, scripts, installers, DR1XXCode and system processes are blocked; prefer launch_app for applications.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -427,6 +598,156 @@ fn tool_defs() -> Value {
                 "type": "object",
                 "properties": { "text": { "type": "string" } },
                 "required": ["text"]
+            }
+        },
+        {
+            "name": "list_apps",
+            "description": "List running applications that have visible windows: exe name, permission status (allowed / asks on first use / blocked) and window titles. Read-only; does not require permission.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "list_windows",
+            "description": "List visible top-level windows with handle, exe, pid, screen rectangle, focused/minimized flags, permission status and title. Use the handle (or a title substring) as `window` in the other window tools. Read-only; does not require permission.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "get_window_state",
+            "description": "Get the state of one window: a screenshot of that window (PrintWindow, window-relative coordinates) plus its Windows UI Automation tree with stable [index] numbers, role, name, automation id, value, toggle/expand/selected/focused state, screen bounds and available actions. Each call returns a diff (added/removed/changed elements) against the previous snapshot of the same window. Start every task with this and call it again after every action to verify. First access to an app asks the user for permission.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle from list_windows (number or hex string) or a case-insensitive title substring. Omit for the foreground window." },
+                    "screenshot": { "type": "boolean", "description": "Attach a screenshot of the window (default true).", "default": true },
+                    "max_depth": { "type": "integer", "description": "Maximum UI Automation tree depth (default 7, 1-16).", "default": 7 },
+                    "max_nodes": { "type": "integer", "description": "Maximum number of elements in the tree (default 400, 10-1500).", "default": 400 },
+                    "max_width": { "type": "integer", "description": "Downscale the returned screenshot to at most this width (default 1400, 0 = original).", "default": 1400 },
+                    "quality": { "type": "integer", "description": "JPEG quality 30-95 (default 72).", "default": 72 }
+                }
+            }
+        },
+        {
+            "name": "click",
+            "description": "Click inside a window. Prefer element_index from the latest get_window_state of that window (the element is scrolled into view, the window is activated and its center is clicked; if the element has no visible bounds its Invoke/Toggle/Select/Default action is used). Alternatively pass x and y in window-relative pixels. Buttons labeled Delete/Remove/Send/Pay/Install/Confirm etc. require user confirmation; first access to the app requires permission.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle or title substring (default: foreground window)." },
+                    "element_index": { "type": "integer", "description": "Element [index] from the latest get_window_state of this window." },
+                    "x": { "type": "integer", "description": "Window-relative X in pixels (alternative to element_index)." },
+                    "y": { "type": "integer", "description": "Window-relative Y in pixels (alternative to element_index)." },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
+                    "count": { "type": "integer", "description": "Number of clicks (default 1, max 3).", "default": 1 },
+                    "double_click": { "type": "boolean", "description": "Double click (same as count=2).", "default": false }
+                }
+            }
+        },
+        {
+            "name": "type_text",
+            "description": "Type Unicode text (including Cyrillic and emoji) into a window after focusing it; optional element_index focuses that element first (e.g. an edit field). submit=true presses Enter afterwards. First access to the app requires permission.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle or title substring (default: foreground window)." },
+                    "text": { "type": "string", "description": "Text to type." },
+                    "element_index": { "type": "integer", "description": "Optional element [index] to focus before typing." },
+                    "submit": { "type": "boolean", "description": "Press Enter after typing (default false).", "default": false },
+                    "interval_ms": { "type": "integer", "description": "Delay between characters in ms (default 2).", "default": 2 }
+                },
+                "required": ["text"]
+            }
+        },
+        {
+            "name": "press_key",
+            "description": "Press a key or hotkey combination in a window (activated first): \"enter\", \"tab\", \"esc\", \"ctrl+c\", \"ctrl+shift+t\", \"alt+f4\" and so on. Win+R, Win+X and Ctrl+Alt+Del are blocked as system dialogs. First access to the app requires permission.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle or title substring (default: foreground window)." },
+                    "keys": { "type": "string", "description": "Key or combo with '+' between modifiers, e.g. \"ctrl+s\"." },
+                    "repeat": { "type": "integer", "description": "How many times to press (default 1, max 20).", "default": 1 }
+                },
+                "required": ["keys"]
+            }
+        },
+        {
+            "name": "scroll",
+            "description": "Scroll a window or an element: element_index scrolls that element's nearest scrollable container via UI Automation (ScrollItem into view + ScrollPattern); without element_index the first scrollable element is used, and if there is none the mouse wheel is scrolled at (x, y) window-relative pixels or the window center. amount: 1 = small step, 3 = one page (default 3).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle or title substring (default: foreground window)." },
+                    "direction": { "type": "string", "enum": ["up", "down", "left", "right"], "default": "down" },
+                    "amount": { "type": "integer", "description": "Scroll amount (default 3, max 30).", "default": 3 },
+                    "element_index": { "type": "integer", "description": "Element [index] to scroll into view / scroll its container." },
+                    "x": { "type": "integer", "description": "Window-relative X for the wheel fallback." },
+                    "y": { "type": "integer", "description": "Window-relative Y for the wheel fallback." }
+                }
+            }
+        },
+        {
+            "name": "drag",
+            "description": "Press the mouse button inside a window, drag to another point and release. All coordinates are window-relative pixels.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle or title substring (default: foreground window)." },
+                    "from_x": { "type": "integer" },
+                    "from_y": { "type": "integer" },
+                    "to_x": { "type": "integer" },
+                    "to_y": { "type": "integer" },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
+                    "duration_ms": { "type": "integer", "description": "Drag duration in ms (default 350).", "default": 350 }
+                },
+                "required": ["from_x", "from_y", "to_x", "to_y"]
+            }
+        },
+        {
+            "name": "set_value",
+            "description": "Set the value of an element from the latest get_window_state directly via UI Automation (ValuePattern, RangeValue for sliders/spinners, LegacyIAccessible as fallback) — works without focusing the field. For elements that do not support patterns use click + type_text. Changing a dangerous element requires confirmation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle or title substring (default: foreground window)." },
+                    "element_index": { "type": "integer", "description": "Element [index] from the latest get_window_state." },
+                    "value": { "type": ["string", "number"], "description": "New value." }
+                },
+                "required": ["element_index", "value"]
+            }
+        },
+        {
+            "name": "perform_secondary_action",
+            "description": "Run a secondary UI Automation action on an element: toggle, expand, collapse, select, invoke, default (LegacyIAccessible default action), scroll_into_view, focus. Without action the best available one is chosen (toggle -> expand -> select -> invoke -> default -> scroll_into_view). Dangerous element names require confirmation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle or title substring (default: foreground window)." },
+                    "element_index": { "type": "integer", "description": "Element [index] from the latest get_window_state." },
+                    "action": { "type": "string", "enum": ["toggle", "expand", "collapse", "select", "invoke", "default", "scroll_into_view", "focus"], "description": "Action to perform (optional)." }
+                },
+                "required": ["element_index"]
+            }
+        },
+        {
+            "name": "launch_app",
+            "description": "Launch an application (.exe name or full path) with optional arguments. Shells, terminals, scripts, installers, shortcuts (.bat/.cmd/.ps1/.vbs/.msi/.lnk etc.), DR1XXCode and system processes are always blocked. First launch of an app asks for permission; executables outside the well-known list require an extra confirmation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": { "type": "string", "description": "Executable name (\"notepad\") or full path (\"C:\\\\Windows\\\\notepad.exe\")." },
+                    "args": { "type": "string", "description": "Optional command-line arguments." },
+                    "wait_ms": { "type": "integer", "description": "How long to wait for the window to appear (default 1500).", "default": 1500 }
+                },
+                "required": ["target"]
+            }
+        },
+        {
+            "name": "activate_window",
+            "description": "Bring a window to the foreground (restoring it if minimized) by handle or title substring. First access to the app requires permission.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": { "type": ["string", "integer"], "description": "Window handle or title substring (default: foreground window)." }
+                }
             }
         },
         {
@@ -522,7 +843,37 @@ fn log_detail(name: &str, args: &Value) -> String {
         }
         "web_search" => json!({ "query": arg_str(args, "query").unwrap_or("") }),
         "web_fetch" => json!({ "url": arg_str(args, "url").unwrap_or("") }),
-        _ => Value::Null,
+        "type_text" | "set_value" => {
+            let mut obj = serde_json::Map::new();
+            for key in ["window", "element_index", "submit"] {
+                if let Some(v) = args.get(key) {
+                    obj.insert(key.to_string(), v.clone());
+                }
+            }
+            let text = arg_str(args, "text").or_else(|| arg_str(args, "value")).unwrap_or("");
+            obj.insert("text_chars".to_string(), json!(text.chars().count()));
+            obj.insert("preview".to_string(), json!(text.chars().take(60).collect::<String>().replace('\n', "\\n")));
+            Value::Object(obj)
+        }
+        _ => {
+            if args.is_object() {
+                let mut obj = serde_json::Map::new();
+                for (k, v) in args.as_object().unwrap() {
+                    match v {
+                        Value::String(s) => {
+                            let cut: String = s.chars().take(80).collect();
+                            obj.insert(k.clone(), json!(cut));
+                        }
+                        _ => {
+                            obj.insert(k.clone(), v.clone());
+                        }
+                    }
+                }
+                Value::Object(obj)
+            } else {
+                Value::Null
+            }
+        }
     };
     let text = safe.to_string();
     text.chars().take(360).collect()
@@ -535,14 +886,26 @@ fn dispatch_tool(name: &str, args: &Value) -> ToolResult {
         .or_else(|| name.strip_prefix("desktop-control_"))
         .or_else(|| name.strip_prefix("desktop-control__"))
         .unwrap_or(name);
-    if bare != "computer_list_windows"
-        && bare != "computer_clipboard_get"
-        && bare != "computer_screenshot"
-        && !is_enabled()
-    {
+    let read_only = matches!(
+        bare,
+        "computer_list_windows"
+            | "computer_clipboard_get"
+            | "computer_screenshot"
+            | "computer_wait"
+            | "list_apps"
+            | "list_windows"
+            | "get_window_state"
+            | "web_search"
+            | "web_fetch"
+    );
+    if !read_only && !is_enabled() {
         return ToolResult::error(
             "Desktop control is disabled in DR1XXCode (Рабочий стол → Доступ к рабочему столу).",
         );
+    }
+    if !read_only && stop_requested() {
+        log_action(bare, "rejected: desktop stop");
+        return ToolResult::error(STOPPED_MSG);
     }
     let detail = log_detail(bare, args);
     log_action(bare, &detail);
@@ -560,6 +923,18 @@ fn dispatch_tool(name: &str, args: &Value) -> ToolResult {
         "computer_launch" => tool_launch(args),
         "computer_clipboard_get" => tool_clipboard_get(),
         "computer_clipboard_set" => tool_clipboard_set(args),
+        "list_apps" => tool_list_apps(),
+        "list_windows" => tool_window_list(),
+        "get_window_state" => tool_get_window_state(args),
+        "click" => tool_win_click(args),
+        "type_text" => tool_win_type_text(args),
+        "press_key" => tool_win_press_key(args),
+        "scroll" => tool_win_scroll(args),
+        "drag" => tool_win_drag(args),
+        "set_value" => tool_set_value(args),
+        "perform_secondary_action" => tool_secondary_action(args),
+        "launch_app" => tool_launch_app(args),
+        "activate_window" => tool_activate_window(args),
         "web_search" => tool_web_search(args),
         "web_fetch" => tool_web_fetch(args),
         other => ToolResult::error(format!("Unknown tool: {other}")),
@@ -859,6 +1234,10 @@ fn tool_launch(args: &Value) -> ToolResult {
     let target = target.trim();
     if target.is_empty() {
         return ToolResult::error("target is empty");
+    }
+    if let Some(why) = launch_block_reason(target) {
+        log_action("computer_launch", &format!("blocked target={} reason={}", clip(target, 80), why));
+        return ToolResult::error(format!("Заблокировано: {why}."));
     }
     let cmd_args = arg_str(args, "args");
     if let Err(e) = imp::launch_target(target, cmd_args) {
@@ -1605,6 +1984,7 @@ mod imp {
         fn SetClipboardData(u_format: u32, h_mem: HANDLE) -> HANDLE;
         fn IsClipboardFormatAvailable(format: u32) -> BOOL;
         fn SetProcessDpiAwarenessContext(value: isize) -> BOOL;
+        fn PrintWindow(hwnd: HWND, hdc_blt: HDC, flags: u32) -> BOOL;
     }
 
     #[link(name = "kernel32")]
@@ -1615,6 +1995,30 @@ mod imp {
         fn GlobalFree(h_mem: HGLOBAL) -> HGLOBAL;
         fn GetCurrentThreadId() -> u32;
         fn GetLastError() -> u32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: BOOL, dw_process_id: u32) -> HANDLE;
+        fn QueryFullProcessImageNameW(
+            h_process: HANDLE,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> BOOL;
+        fn CloseHandle(h_object: HANDLE) -> BOOL;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: HANDLE,
+            desired_access: u32,
+            token_handle: *mut HANDLE,
+        ) -> BOOL;
+        fn GetTokenInformation(
+            token_handle: HANDLE,
+            token_information_class: i32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> BOOL;
     }
 
     #[link(name = "gdi32")]
@@ -2237,6 +2641,184 @@ mod imp {
         Ok(())
     }
 
+    pub fn window_valid(handle: i64) -> bool {
+        unsafe { IsWindow(handle as isize as HWND) != 0 }
+    }
+
+    pub fn window_pid(handle: i64) -> u32 {
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(handle as isize as HWND, &mut pid);
+        }
+        pid
+    }
+
+    pub fn window_title_of(handle: i64) -> String {
+        window_title(handle as isize as HWND)
+    }
+
+    pub fn window_rect_of(handle: i64) -> Option<(i32, i32, i32, i32)> {
+        let mut rect = RECT::default();
+        let ok = unsafe { GetWindowRect(handle as isize as HWND, &mut rect) };
+        if ok == 0 {
+            return None;
+        }
+        Some((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top))
+    }
+
+    pub fn window_minimized(handle: i64) -> bool {
+        unsafe { IsIconic(handle as isize as HWND) != 0 }
+    }
+
+    pub fn foreground_hwnd() -> i64 {
+        unsafe { GetForegroundWindow() as isize as i64 }
+    }
+
+    /// Full executable path of a process (None when it cannot be queried).
+    pub fn process_exe(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, 0, pid);
+            if h.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+            CloseHandle(h);
+            if ok == 0 || len == 0 {
+                return None;
+            }
+            Some(String::from_utf16_lossy(&buf[..len as usize]))
+        }
+    }
+
+    /// True when the process runs elevated (or its token cannot be inspected,
+    /// which we treat as elevated for safety).
+    pub fn process_elevated(pid: u32) -> bool {
+        #[repr(C)]
+        struct TokenElevation {
+            token_is_elevated: u32,
+        }
+        if pid == 0 {
+            return true;
+        }
+        unsafe {
+            let h = OpenProcess(0x1000, 0, pid);
+            if h.is_null() {
+                return true;
+            }
+            let mut tok: HANDLE = std::ptr::null_mut();
+            let ok = OpenProcessToken(h, 0x0008 /* TOKEN_QUERY */, &mut tok);
+            let mut elevated = true;
+            if ok != 0 && !tok.is_null() {
+                let mut info = TokenElevation { token_is_elevated: 0 };
+                let mut ret_len = 0u32;
+                let ok2 = GetTokenInformation(
+                    tok,
+                    20, // TokenElevation
+                    &mut info as *mut TokenElevation as *mut c_void,
+                    std::mem::size_of::<TokenElevation>() as u32,
+                    &mut ret_len,
+                );
+                if ok2 != 0 {
+                    elevated = info.token_is_elevated != 0;
+                }
+                CloseHandle(tok);
+            }
+            CloseHandle(h);
+            elevated
+        }
+    }
+
+    /// Capture one top-level window as RGBA: PrintWindow (PW_RENDERFULLCONTENT)
+    /// with a BitBlt of the window rectangle on screen as a fallback.
+    pub fn capture_window_rgba(handle: i64) -> Result<(Vec<u8>, u32, u32), String> {
+        init_dpi();
+        let hwnd = handle as isize as HWND;
+        unsafe {
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return Err("GetWindowRect failed".to_string());
+            }
+            let w = rect.right - rect.left;
+            let h = rect.bottom - rect.top;
+            if w <= 0 || h <= 0 {
+                return Err("окно свёрнуто или имеет нулевой размер".to_string());
+            }
+            let (wu, hu) = (w as u32, h as u32);
+            let screen_dc = GetDC(std::ptr::null_mut());
+            if screen_dc.is_null() {
+                return Err("GetDC failed".to_string());
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.is_null() {
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return Err("CreateCompatibleDC failed".to_string());
+            }
+            let bmi = BITMAPINFO {
+                bmi_header: BITMAPINFOHEADER {
+                    bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    bi_width: w,
+                    bi_height: -h,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: 0,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                },
+                bmi_colors: [0],
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+                return Err("CreateDIBSection failed".to_string());
+            }
+            let old = SelectObject(mem_dc, bmp);
+            let pw = PrintWindow(hwnd, mem_dc, 2 /* PW_RENDERFULLCONTENT */);
+            let ok = if pw != 0 {
+                1
+            } else {
+                BitBlt(
+                    mem_dc,
+                    0,
+                    0,
+                    w,
+                    h,
+                    screen_dc,
+                    rect.left,
+                    rect.top,
+                    SRCCOPY | CAPTUREBLT,
+                )
+            };
+            let result = if ok == 0 {
+                Err(format!("PrintWindow/BitBlt failed (GetLastError={})", GetLastError()))
+            } else {
+                let src = std::slice::from_raw_parts(bits as *const u8, wu as usize * hu as usize * 4);
+                let mut rgba = vec![0u8; wu as usize * hu as usize * 4];
+                for (s, d) in src.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+                    d[0] = s[2];
+                    d[1] = s[1];
+                    d[2] = s[0];
+                    d[3] = 255;
+                }
+                Ok(rgba)
+            };
+            SelectObject(mem_dc, old);
+            DeleteObject(bmp);
+            DeleteDC(mem_dc);
+            ReleaseDC(std::ptr::null_mut(), screen_dc);
+            result.map(|rgba| (rgba, wu, hu))
+        }
+    }
+
     fn open_clipboard_retry() -> bool {
         for _ in 0..12 {
             let ok = unsafe { OpenClipboard(std::ptr::null_mut()) };
@@ -2393,11 +2975,2264 @@ mod imp {
         Err(ERR.to_string())
     }
 
+    pub fn window_valid(_handle: i64) -> bool {
+        false
+    }
+
+    pub fn window_pid(_handle: i64) -> u32 {
+        0
+    }
+
+    pub fn window_title_of(_handle: i64) -> String {
+        String::new()
+    }
+
+    pub fn window_rect_of(_handle: i64) -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+
+    pub fn window_minimized(_handle: i64) -> bool {
+        false
+    }
+
+    pub fn foreground_hwnd() -> i64 {
+        0
+    }
+
+    pub fn process_exe(_pid: u32) -> Option<String> {
+        None
+    }
+
+    pub fn process_elevated(_pid: u32) -> bool {
+        false
+    }
+
+    pub fn capture_window_rgba(_handle: i64) -> Result<(Vec<u8>, u32, u32), String> {
+        Err(ERR.to_string())
+    }
+
     pub fn clipboard_get() -> Result<String, String> {
         Err(ERR.to_string())
     }
 
     pub fn clipboard_set(_text: &str) -> Result<(), String> {
         Err(ERR.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// UI Automation layer: tree snapshots + element actions (Codex-style computer
+// use). The cache of indexed elements lives in a thread-local because COM
+// interfaces are apartment-bound; the MCP server handles requests on one thread.
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+mod uia {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use windows::core::BSTR;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::*;
+
+    #[derive(Clone, Debug)]
+    pub struct Node {
+        pub index: usize,
+        pub depth: usize,
+        pub parent: Option<usize>,
+        pub role: String,
+        pub name: String,
+        pub automation_id: String,
+        pub value: String,
+        pub toggle: String,
+        pub expand: String,
+        pub selected: Option<bool>,
+        pub bounds: (i32, i32, i32, i32),
+        pub enabled: bool,
+        pub offscreen: bool,
+        pub focused: bool,
+        pub patterns: Vec<String>,
+    }
+
+    pub struct Snapshot {
+        pub nodes: Vec<Node>,
+        pub truncated: bool,
+        pub first: bool,
+        pub diff: Vec<String>,
+    }
+
+    struct Cached {
+        nodes: Vec<Node>,
+        elements: Vec<IUIAutomationElement>,
+        keys: Vec<String>,
+        states: Vec<String>,
+    }
+
+    thread_local! {
+        static AUTO: RefCell<Option<IUIAutomation>> = RefCell::new(None);
+        static CACHE: RefCell<HashMap<isize, Cached>> = RefCell::new(HashMap::new());
+    }
+
+    fn automation() -> Result<IUIAutomation, String> {
+        AUTO.with(|cell| {
+            let mut b = cell.borrow_mut();
+            if let Some(a) = b.as_ref() {
+                return Ok(a.clone());
+            }
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let a: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("UI Automation недоступен: {e}"))?;
+                *b = Some(a.clone());
+                Ok(a)
+            }
+        })
+    }
+
+    fn role_name(id: i32) -> String {
+        let s = match id {
+            50000 => "button",
+            50001 => "calendar",
+            50002 => "checkbox",
+            50003 => "combobox",
+            50004 => "edit",
+            50005 => "link",
+            50006 => "image",
+            50007 => "listitem",
+            50008 => "list",
+            50009 => "menu",
+            50010 => "menubar",
+            50011 => "menuitem",
+            50012 => "progressbar",
+            50013 => "radio",
+            50014 => "scrollbar",
+            50015 => "slider",
+            50016 => "spinner",
+            50017 => "statusbar",
+            50018 => "tab",
+            50019 => "tabitem",
+            50020 => "text",
+            50021 => "toolbar",
+            50022 => "tooltip",
+            50023 => "tree",
+            50024 => "treeitem",
+            50025 => "custom",
+            50026 => "group",
+            50027 => "thumb",
+            50028 => "datagrid",
+            50029 => "dataitem",
+            50030 => "document",
+            50031 => "splitbutton",
+            50032 => "window",
+            50033 => "pane",
+            50034 => "header",
+            50035 => "headeritem",
+            50036 => "table",
+            50037 => "titlebar",
+            50038 => "separator",
+            50039 => "semanticzoom",
+            50040 => "appbar",
+            _ => "element",
+        };
+        s.to_string()
+    }
+
+    fn bstr(r: windows::core::Result<BSTR>) -> String {
+        r.map(|b| b.to_string()).unwrap_or_default()
+    }
+
+    unsafe fn describe(
+        el: &IUIAutomationElement,
+        index: usize,
+        depth: usize,
+        parent: Option<usize>,
+    ) -> Node {
+        let role = role_name(el.CurrentControlType().map(|c| c.0).unwrap_or(0));
+        let name = bstr(el.CurrentName()).trim().to_string();
+        let automation_id = bstr(el.CurrentAutomationId());
+        let r = el.CurrentBoundingRectangle().unwrap_or_default();
+        let bounds = (r.left, r.top, r.right - r.left, r.bottom - r.top);
+        let enabled = el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
+        let offscreen = el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
+        let focused = el.CurrentHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false);
+
+        let mut patterns: Vec<String> = Vec::new();
+        let mut value = String::new();
+        if let Ok(vp) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+            patterns.push("value".to_string());
+            if let Ok(v) = vp.CurrentValue() {
+                value = v.to_string();
+            }
+            if vp.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(false) {
+                patterns.push("readonly".to_string());
+            }
+        }
+        if let Ok(rp) = el.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
+            patterns.push("range".to_string());
+            if value.is_empty() {
+                if let Ok(v) = rp.CurrentValue() {
+                    value = format!("{}", (v * 1000.0).round() / 1000.0);
+                }
+            }
+            if rp.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(false)
+                && !patterns.iter().any(|p| p == "readonly")
+            {
+                patterns.push("readonly".to_string());
+            }
+        }
+        if el
+            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            .is_ok()
+        {
+            patterns.push("invoke".to_string());
+        }
+        let mut toggle = String::new();
+        if let Ok(tp) = el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+            patterns.push("toggle".to_string());
+            toggle = match tp.CurrentToggleState() {
+                Ok(s) if s == ToggleState_On => "on",
+                Ok(s) if s == ToggleState_Off => "off",
+                Ok(s) if s == ToggleState_Indeterminate => "mixed",
+                _ => "",
+            }
+            .to_string();
+        }
+        let mut expand = String::new();
+        if let Ok(ep) =
+            el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+        {
+            patterns.push("expand".to_string());
+            expand = match ep.CurrentExpandCollapseState() {
+                Ok(s) if s == ExpandCollapseState_Expanded => "expanded",
+                Ok(s) if s == ExpandCollapseState_Collapsed => "collapsed",
+                Ok(s) if s == ExpandCollapseState_PartiallyExpanded => "partial",
+                _ => "",
+            }
+            .to_string();
+        }
+        if el
+            .GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+            .is_ok()
+        {
+            patterns.push("scroll".to_string());
+        }
+        if el
+            .GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+            .is_ok()
+        {
+            patterns.push("scrollitem".to_string());
+        }
+        let mut selected = None;
+        if let Ok(sp) =
+            el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+        {
+            patterns.push("select".to_string());
+            selected = sp.CurrentIsSelected().ok().map(|b| b.as_bool());
+        }
+        if el
+            .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+            .is_ok()
+        {
+            patterns.push("default".to_string());
+        }
+        if el.CurrentIsKeyboardFocusable().map(|b| b.as_bool()).unwrap_or(false) {
+            patterns.push("focusable".to_string());
+        }
+
+        Node {
+            index,
+            depth,
+            parent,
+            role,
+            name,
+            automation_id,
+            value,
+            toggle,
+            expand,
+            selected,
+            bounds,
+            enabled,
+            offscreen,
+            focused,
+            patterns,
+        }
+    }
+
+    fn keys_for(nodes: &[Node]) -> Vec<String> {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        nodes
+            .iter()
+            .map(|n| {
+                let base = format!("{}|{}|{}", n.role, n.name, n.automation_id);
+                let c = counts.entry(base.clone()).or_insert(0);
+                *c += 1;
+                format!("{base}#{c}")
+            })
+            .collect()
+    }
+
+    fn state_of(n: &Node) -> String {
+        format!(
+            "val={}|tog={}|exp={}|sel={:?}|en={}|off={}|foc={}",
+            n.value, n.toggle, n.expand, n.selected, n.enabled, n.offscreen, n.focused
+        )
+    }
+
+    fn state_brief(n: &Node) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if !n.value.is_empty() {
+            parts.push(format!("value={:?}", crate::desktop::clip(&n.value, 60)));
+        }
+        if !n.toggle.is_empty() {
+            parts.push(format!("toggle={}", n.toggle));
+        }
+        if !n.expand.is_empty() {
+            parts.push(format!("expand={}", n.expand));
+        }
+        if n.selected == Some(true) {
+            parts.push("selected".to_string());
+        }
+        if n.focused {
+            parts.push("focused".to_string());
+        }
+        if !n.enabled {
+            parts.push("disabled".to_string());
+        }
+        if n.offscreen {
+            parts.push("offscreen".to_string());
+        }
+        parts.join(" ")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn visit(
+        walker: &IUIAutomationTreeWalker,
+        el: &IUIAutomationElement,
+        depth: usize,
+        parent: Option<usize>,
+        max_depth: usize,
+        max_nodes: usize,
+        nodes: &mut Vec<Node>,
+        elements: &mut Vec<IUIAutomationElement>,
+        truncated: &mut bool,
+    ) {
+        if nodes.len() >= max_nodes {
+            *truncated = true;
+            return;
+        }
+        let index = nodes.len() + 1;
+        let node = describe(el, index, depth, parent);
+        let child = walker.GetFirstChildElement(el).ok();
+        let has_children = child.is_some();
+        nodes.push(node);
+        elements.push(el.clone());
+        if !has_children {
+            return;
+        }
+        if depth >= max_depth {
+            *truncated = true;
+            return;
+        }
+        let mut cur = child;
+        while let Some(c) = cur {
+            if nodes.len() >= max_nodes {
+                *truncated = true;
+                break;
+            }
+            visit(walker, &c, depth + 1, Some(index), max_depth, max_nodes, nodes, elements, truncated);
+            cur = walker.GetNextSiblingElement(&c).ok();
+        }
+    }
+
+    /// Walk the ControlView tree of `hwnd` (max_depth / max_nodes caps) and
+    /// diff it against the previous snapshot of the same window.
+    pub fn snapshot(hwnd: isize, max_depth: usize, max_nodes: usize) -> Result<Snapshot, String> {
+        let auto = automation()?;
+        let root = unsafe { auto.ElementFromHandle(HWND(hwnd)) }
+            .map_err(|e| format!("не удалось получить UI Automation дерево окна: {e}"))?;
+        let walker = unsafe { auto.ControlViewWalker() }
+            .map_err(|e| format!("ControlViewWalker: {e}"))?;
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut elements: Vec<IUIAutomationElement> = Vec::new();
+        let mut truncated = false;
+        unsafe {
+            visit(
+                &walker,
+                &root,
+                0,
+                None,
+                max_depth,
+                max_nodes,
+                &mut nodes,
+                &mut elements,
+                &mut truncated,
+            );
+        }
+        let new_keys = keys_for(&nodes);
+        let new_states: Vec<String> = nodes.iter().map(state_of).collect();
+
+        let old = CACHE.with(|c| {
+            c.borrow()
+                .get(&hwnd)
+                .map(|cached| (cached.keys.clone(), cached.states.clone(), cached.nodes.clone()))
+        });
+
+        let mut diff: Vec<String> = Vec::new();
+        let first = old.is_none();
+        if let Some((old_keys, old_states, old_nodes)) = old {
+            let old_map: HashMap<&str, usize> = old_keys
+                .iter()
+                .enumerate()
+                .map(|(i, k)| (k.as_str(), i))
+                .collect();
+            let new_key_set: std::collections::HashSet<&str> =
+                new_keys.iter().map(|k| k.as_str()).collect();
+            for (i, n) in nodes.iter().enumerate() {
+                match old_map.get(new_keys[i].as_str()) {
+                    Some(&oi) => {
+                        if old_states[oi] != new_states[i] {
+                            diff.push(format!(
+                                "~ [{}] {} \"{}\": {} -> {}",
+                                n.index,
+                                n.role,
+                                crate::desktop::clip(&n.name, 70),
+                                state_brief(&old_nodes[oi]),
+                                state_brief(n)
+                            ));
+                        }
+                    }
+                    None => {
+                        let b = state_brief(n);
+                        diff.push(format!(
+                            "+ [{}] {} \"{}\"{}",
+                            n.index,
+                            n.role,
+                            crate::desktop::clip(&n.name, 70),
+                            if b.is_empty() { String::new() } else { format!(" ({b})") }
+                        ));
+                    }
+                }
+            }
+            for (oi, onode) in old_nodes.iter().enumerate() {
+                if !new_key_set.contains(old_keys[oi].as_str()) {
+                    diff.push(format!(
+                        "- [{}] {} \"{}\"",
+                        onode.index,
+                        onode.role,
+                        crate::desktop::clip(&onode.name, 70)
+                    ));
+                }
+            }
+        }
+
+        CACHE.with(|c| {
+            c.borrow_mut().insert(
+                hwnd,
+                Cached {
+                    nodes: nodes.clone(),
+                    elements,
+                    keys: new_keys,
+                    states: new_states,
+                },
+            );
+        });
+
+        Ok(Snapshot {
+            nodes,
+            truncated,
+            first,
+            diff,
+        })
+    }
+
+    fn element_at(hwnd: isize, index: usize) -> Result<IUIAutomationElement, String> {
+        if index == 0 {
+            return Err("Индекс элемента начинается с 1 (см. get_window_state).".to_string());
+        }
+        CACHE.with(|c| {
+            let b = c.borrow();
+            let Some(cached) = b.get(&hwnd) else {
+                return Err(
+                    "Сначала вызовите get_window_state для этого окна, чтобы получить индексы элементов."
+                        .to_string(),
+                );
+            };
+            cached.elements.get(index - 1).cloned().ok_or_else(|| {
+                format!(
+                    "Элемент [{index}] не найден в последнем снимке окна (в дереве {} элементов). Вызовите get_window_state заново.",
+                    cached.nodes.len()
+                )
+            })
+        })
+    }
+
+    pub fn element_info(hwnd: isize, index: usize) -> Result<(String, String, Vec<String>), String> {
+        CACHE.with(|c| {
+            let b = c.borrow();
+            let Some(cached) = b.get(&hwnd) else {
+                return Err(
+                    "Сначала вызовите get_window_state для этого окна, чтобы получить индексы элементов."
+                        .to_string(),
+                );
+            };
+            let n = cached.nodes.get(index.saturating_sub(1)).ok_or_else(|| {
+                format!(
+                    "Элемент [{index}] не найден в последнем снимке окна (в дереве {} элементов). Вызовите get_window_state заново.",
+                    cached.nodes.len()
+                )
+            })?;
+            Ok((n.role.clone(), n.name.clone(), n.patterns.clone()))
+        })
+    }
+
+    pub fn element_bounds(hwnd: isize, index: usize) -> Result<(i32, i32, i32, i32), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe {
+            let r = el
+                .CurrentBoundingRectangle()
+                .map_err(|e| format!("не удалось получить границы элемента [{index}]: {e}"))?;
+            Ok((r.left, r.top, r.right - r.left, r.bottom - r.top))
+        }
+    }
+
+    pub fn scroll_into_view(hwnd: isize, index: usize) -> bool {
+        let Ok(el) = element_at(hwnd, index) else {
+            return false;
+        };
+        unsafe {
+            if let Ok(si) = el.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId) {
+                return si.ScrollIntoView().is_ok();
+            }
+        }
+        false
+    }
+
+    pub fn focus_element(hwnd: isize, index: usize) -> Result<(), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe { el.SetFocus().map_err(|e| format!("SetFocus [{index}]: {e}")) }
+    }
+
+    pub fn invoke(hwnd: isize, index: usize) -> Result<(), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe {
+            let p = el
+                .GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+                .map_err(|_| format!("Элемент [{index}] не поддерживает Invoke."))?;
+            p.Invoke().map_err(|e| format!("Invoke [{index}]: {e}"))
+        }
+    }
+
+    pub fn toggle(hwnd: isize, index: usize) -> Result<(), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe {
+            let p = el
+                .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                .map_err(|_| format!("Элемент [{index}] не поддерживает Toggle."))?;
+            p.Toggle().map_err(|e| format!("Toggle [{index}]: {e}"))
+        }
+    }
+
+    pub fn toggle_expand(hwnd: isize, index: usize) -> Result<(), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe {
+            let p = el
+                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                .map_err(|_| format!("Элемент [{index}] не поддерживает ExpandCollapse."))?;
+            let st = p.CurrentExpandCollapseState().unwrap_or(ExpandCollapseState_Collapsed);
+            if st == ExpandCollapseState_Expanded {
+                p.Collapse().map_err(|e| format!("Collapse [{index}]: {e}"))
+            } else {
+                p.Expand().map_err(|e| format!("Expand [{index}]: {e}"))
+            }
+        }
+    }
+
+    pub fn set_expand(hwnd: isize, index: usize, expand: bool) -> Result<(), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe {
+            let p = el
+                .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                .map_err(|_| format!("Элемент [{index}] не поддерживает ExpandCollapse."))?;
+            if expand {
+                p.Expand().map_err(|e| format!("Expand [{index}]: {e}"))
+            } else {
+                p.Collapse().map_err(|e| format!("Collapse [{index}]: {e}"))
+            }
+        }
+    }
+
+    pub fn select_item(hwnd: isize, index: usize) -> Result<(), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe {
+            let p = el
+                .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+                .map_err(|_| format!("Элемент [{index}] не поддерживает SelectionItem."))?;
+            p.Select().map_err(|e| format!("Select [{index}]: {e}"))
+        }
+    }
+
+    pub fn default_action(hwnd: isize, index: usize) -> Result<(), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe {
+            let p = el
+                .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+                .map_err(|_| format!("Элемент [{index}] не поддерживает DefaultAction."))?;
+            p.DoDefaultAction()
+                .map_err(|e| format!("DefaultAction [{index}]: {e}"))
+        }
+    }
+
+    pub fn set_value(hwnd: isize, index: usize, value: &str) -> Result<(), String> {
+        let el = element_at(hwnd, index)?;
+        unsafe {
+            if let Ok(vp) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+                if vp.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(false) {
+                    return Err(format!("Элемент [{index}] только для чтения."));
+                }
+                let b = BSTR::from(value);
+                vp.SetValue(&b)
+                    .map_err(|e| format!("ValuePattern.SetValue [{index}]: {e}"))?;
+                return Ok(());
+            }
+            if let Ok(rp) = el.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(UIA_RangeValuePatternId) {
+                if rp.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(false) {
+                    return Err(format!("Элемент [{index}] только для чтения."));
+                }
+                let num: f64 = value
+                    .trim()
+                    .replace(',', ".")
+                    .parse()
+                    .map_err(|_| format!("Элемент [{index}] — ползунок/счётчик, значение должно быть числом."))?;
+                rp.SetValue(num)
+                    .map_err(|e| format!("RangeValuePattern.SetValue [{index}]: {e}"))?;
+                return Ok(());
+            }
+            if let Ok(lp) = el.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) {
+                let wide: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
+                lp.SetValue(windows::core::PCWSTR(wide.as_ptr()))
+                    .map_err(|e| format!("LegacyIAccessible.SetValue [{index}]: {e}"))?;
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "Элемент [{index}] не поддерживает установку значения (нет ValuePattern/RangeValue). Используйте click по элементу и type_text."
+        ))
+    }
+
+    fn scroll_pattern_of(el: &IUIAutomationElement) -> Option<IUIAutomationScrollPattern> {
+        unsafe {
+            el.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+                .ok()
+        }
+    }
+
+    /// Scroll a container via ScrollPattern: `index > 0` targets the element
+    /// (or its nearest scrollable ancestor), `index == 0` uses the first
+    /// scrollable element from the last snapshot. Returns Ok(false) when no
+    /// scroll pattern is available so the caller can fall back to the wheel.
+    pub fn scroll_pattern(hwnd: isize, index: usize, direction: &str, amount: i32) -> Result<bool, String> {
+        if index > 0 {
+            let el = element_at(hwnd, index)?;
+            unsafe {
+                if let Ok(si) = el.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId) {
+                    let _ = si.ScrollIntoView();
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                }
+            }
+        }
+        let found = CACHE.with(|c| {
+            let b = c.borrow();
+            let cached = b.get(&hwnd)?;
+            let mut pos = if index > 0 {
+                if index > cached.nodes.len() {
+                    return None;
+                }
+                Some(index - 1)
+            } else {
+                cached
+                    .nodes
+                    .iter()
+                    .position(|n| n.patterns.iter().any(|p| p == "scroll"))
+            };
+            let mut guard = 0;
+            while let Some(p) = pos {
+                if cached.nodes[p].patterns.iter().any(|x| x == "scroll") {
+                    return cached
+                        .elements
+                        .get(p)
+                        .and_then(|el| scroll_pattern_of(el));
+                }
+                guard += 1;
+                if guard > 8 {
+                    break;
+                }
+                pos = cached.nodes[p].parent.and_then(|parent| parent.checked_sub(1));
+            }
+            None
+        });
+        let Some(sp) = found else {
+            return Ok(false);
+        };
+        unsafe {
+            let d = direction.to_lowercase();
+            let small = amount <= 1;
+            let repeat = if small { amount.clamp(1, 10) } else { (amount / 3).clamp(1, 6) };
+            let (h_amt, v_amt) = match d.as_str() {
+                "up" => (
+                    ScrollAmount_NoAmount,
+                    if small { ScrollAmount_SmallDecrement } else { ScrollAmount_LargeDecrement },
+                ),
+                "down" => (
+                    ScrollAmount_NoAmount,
+                    if small { ScrollAmount_SmallIncrement } else { ScrollAmount_LargeIncrement },
+                ),
+                "left" => (
+                    if small { ScrollAmount_SmallDecrement } else { ScrollAmount_LargeDecrement },
+                    ScrollAmount_NoAmount,
+                ),
+                "right" => (
+                    if small { ScrollAmount_SmallIncrement } else { ScrollAmount_LargeIncrement },
+                    ScrollAmount_NoAmount,
+                ),
+                _ => return Err(format!("Неизвестное направление прокрутки: {direction}")),
+            };
+            for _ in 0..repeat {
+                if sp.Scroll(h_amt, v_amt).is_err() {
+                    return Ok(false);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(60));
+            }
+            Ok(true)
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod uia {
+    #[derive(Clone, Debug)]
+    pub struct Node {
+        pub index: usize,
+        pub depth: usize,
+        pub parent: Option<usize>,
+        pub role: String,
+        pub name: String,
+        pub automation_id: String,
+        pub value: String,
+        pub toggle: String,
+        pub expand: String,
+        pub selected: Option<bool>,
+        pub bounds: (i32, i32, i32, i32),
+        pub enabled: bool,
+        pub offscreen: bool,
+        pub focused: bool,
+        pub patterns: Vec<String>,
+    }
+
+    pub struct Snapshot {
+        pub nodes: Vec<Node>,
+        pub truncated: bool,
+        pub first: bool,
+        pub diff: Vec<String>,
+    }
+
+    const ERR: &str = "UI Automation доступен только в Windows";
+
+    pub fn snapshot(_hwnd: isize, _max_depth: usize, _max_nodes: usize) -> Result<Snapshot, String> {
+        Err(ERR.to_string())
+    }
+    pub fn element_info(_hwnd: isize, _index: usize) -> Result<(String, String, Vec<String>), String> {
+        Err(ERR.to_string())
+    }
+    pub fn element_bounds(_hwnd: isize, _index: usize) -> Result<(i32, i32, i32, i32), String> {
+        Err(ERR.to_string())
+    }
+    pub fn scroll_into_view(_hwnd: isize, _index: usize) -> bool {
+        false
+    }
+    pub fn focus_element(_hwnd: isize, _index: usize) -> Result<(), String> {
+        Err(ERR.to_string())
+    }
+    pub fn invoke(_hwnd: isize, _index: usize) -> Result<(), String> {
+        Err(ERR.to_string())
+    }
+    pub fn toggle(_hwnd: isize, _index: usize) -> Result<(), String> {
+        Err(ERR.to_string())
+    }
+    pub fn toggle_expand(_hwnd: isize, _index: usize) -> Result<(), String> {
+        Err(ERR.to_string())
+    }
+    pub fn set_expand(_hwnd: isize, _index: usize, _expand: bool) -> Result<(), String> {
+        Err(ERR.to_string())
+    }
+    pub fn select_item(_hwnd: isize, _index: usize) -> Result<(), String> {
+        Err(ERR.to_string())
+    }
+    pub fn default_action(_hwnd: isize, _index: usize) -> Result<(), String> {
+        Err(ERR.to_string())
+    }
+    pub fn set_value(_hwnd: isize, _index: usize, _value: &str) -> Result<(), String> {
+        Err(ERR.to_string())
+    }
+    pub fn scroll_pattern(_hwnd: isize, _index: usize, _direction: &str, _amount: i32) -> Result<bool, String> {
+        Err(ERR.to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Codex-style window tools: list_apps / list_windows / get_window_state /
+// click / type_text / press_key / scroll / drag / set_value /
+// perform_secondary_action / launch_app / activate_window.
+//
+// Permissions: every app is identified by its exe basename. The first action
+// on an app writes a pending request for the "Рабочий стол" page and blocks up
+// to 60 s for the user's decision ("once" / "always" -> allowed_apps / "deny").
+// Terminals, scripts, DR1XXCode itself, critical system processes and elevated
+// apps are refused before any prompt. Dangerous actions and unknown launches
+// need a separate confirmation. The "Стоп" button writes a stop marker that is
+// checked before every action and while waiting for a decision.
+// ---------------------------------------------------------------------------
+
+const STOPPED_MSG: &str = "Рабочий стол остановлен кнопкой «Стоп» в DR1XXCode (страница «Рабочий стол»). Снимите стоп, чтобы разрешить действия.";
+
+const BLOCKED_TERMINALS: &[&str] = &[
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "windowsterminal.exe",
+    "wt.exe",
+    "conhost.exe",
+    "bash.exe",
+    "wsl.exe",
+    "sh.exe",
+    "zsh.exe",
+    "fish.exe",
+    "cscript.exe",
+    "wscript.exe",
+    "mshta.exe",
+    "reg.exe",
+    "regedit.exe",
+    "mintty.exe",
+    "putty.exe",
+    "kitty.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe",
+    "hyper.exe",
+    "cmd.exe",
+];
+
+const BLOCKED_SELF: &[&str] = &["dr1xxcode.exe", "opencode-cli.exe", "opencode.exe", "olliecode.exe"];
+
+const BLOCKED_SYSTEM: &[&str] = &[
+    "winlogon.exe",
+    "csrss.exe",
+    "smss.exe",
+    "wininit.exe",
+    "services.exe",
+    "lsass.exe",
+    "lsaiso.exe",
+    "svchost.exe",
+    "systemsettings.exe",
+    "taskmgr.exe",
+    "mmc.exe",
+    "control.exe",
+    "consent.exe",
+    "logonui.exe",
+    "securityhealthservice.exe",
+    "securityhealthsystray.exe",
+    "msmpeng.exe",
+    "spoolsv.exe",
+    "dwm.exe",
+    "fontdrvhost.exe",
+    "sihost.exe",
+    "ctfmon.exe",
+    "runtimebroker.exe",
+    "searchhost.exe",
+    "startmenuexperiencehost.exe",
+    "shellexperiencehost.exe",
+    "lockapp.exe",
+    "userinit.exe",
+];
+
+/// Executables that launch_app may start without an extra "unknown exe"
+/// confirmation (the per-app permission prompt still applies the first time).
+const KNOWN_LAUNCH_APPS: &[&str] = &[
+    "notepad.exe",
+    "calc.exe",
+    "mspaint.exe",
+    "explorer.exe",
+    "winword.exe",
+    "excel.exe",
+    "powerpnt.exe",
+    "outlook.exe",
+    "onenote.exe",
+    "code.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "yandex.exe",
+    "browser.exe",
+    "opera.exe",
+    "brave.exe",
+    "telegram.exe",
+    "discord.exe",
+    "vlc.exe",
+    "notepad++.exe",
+    "snippingtool.exe",
+    "msword.exe",
+    "wordpad.exe",
+    "acrord32.exe",
+    "zoom.exe",
+    "skype.exe",
+    "slack.exe",
+    "spotify.exe",
+    "explorer.exe",
+];
+
+const BLOCKED_SCRIPT_EXTS: &[&str] = &[
+    "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta", "scr", "msi",
+    "msp", "reg", "inf", "lnk", "url", "pif", "com", "cpl", "jar", "py", "pyw", "sh",
+];
+
+pub(crate) fn clip(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for (i, ch) in s.chars().enumerate() {
+        if i >= max {
+            out.push('…');
+            break;
+        }
+        match ch {
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn basename_lower(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .trim()
+        .to_lowercase()
+}
+
+fn blocked_exe_reason(exe: &str) -> Option<&'static str> {
+    let exe = exe.trim().to_lowercase();
+    if exe.is_empty() {
+        return None;
+    }
+    if BLOCKED_TERMINALS.contains(&exe.as_str()) {
+        return Some("терминалы, оболочки и редакторы реестра заблокированы");
+    }
+    if BLOCKED_SELF.contains(&exe.as_str()) {
+        return Some("сам DR1XXCode и его движок заблокированы");
+    }
+    if BLOCKED_SYSTEM.contains(&exe.as_str()) {
+        return Some("критические системные процессы заблокированы");
+    }
+    None
+}
+
+fn space_camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut prev_lower = false;
+    for ch in s.chars() {
+        if ch.is_uppercase() && prev_lower {
+            out.push(' ');
+        }
+        out.push(ch);
+        prev_lower = ch.is_lowercase() || ch.is_ascii_digit();
+    }
+    out
+}
+
+/// Returns a short description of the dangerous intent found in a button or
+/// menu label (None for harmless labels).
+fn danger_in_label(label: &str) -> Option<&'static str> {
+    if label.trim().is_empty() {
+        return None;
+    }
+    let spaced = space_camel(label).to_lowercase();
+    let tokens: Vec<&str> = spaced
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    const EN: &[(&str, &str)] = &[
+        ("delete", "удаление"),
+        ("deleteall", "удаление"),
+        ("remove", "удаление"),
+        ("erase", "удаление"),
+        ("wipe", "удаление"),
+        ("format", "форматирование"),
+        ("uninstall", "удаление программы"),
+        ("shutdown", "выключение"),
+        ("restart", "перезапуск"),
+        ("reboot", "перезагрузка"),
+        ("send", "отправка"),
+        ("publish", "публикация"),
+        ("pay", "оплата"),
+        ("payment", "оплата"),
+        ("buy", "покупка"),
+        ("purchase", "покупка"),
+        ("checkout", "оформление заказа"),
+        ("confirm", "подтверждение"),
+        ("allow", "выдача разрешения"),
+        ("grant", "выдача доступа"),
+        ("install", "установка"),
+        ("reset", "сброс"),
+        ("transfer", "перевод"),
+        ("discard", "сброс изменений"),
+        ("deactivate", "деактивация"),
+        ("terminate", "завершение"),
+    ];
+    const RU: &[(&str, &str)] = &[
+        ("удал", "удаление"),
+        ("сотр", "удаление"),
+        ("стереть", "удаление"),
+        ("очист", "очистка"),
+        ("формат", "форматирование"),
+        ("перезагруз", "перезагрузка"),
+        ("перезапуст", "перезапуск"),
+        ("выключ", "выключение"),
+        ("отправ", "отправка"),
+        ("опублик", "публикация"),
+        ("оплат", "оплата"),
+        ("куп", "покупка"),
+        ("оформ", "оформление"),
+        ("подтверд", "подтверждение"),
+        ("разреш", "выдача разрешения"),
+        ("установ", "установка"),
+        ("сброс", "сброс"),
+        ("перевод", "перевод"),
+        ("заверш", "завершение"),
+        ("деактив", "деактивация"),
+        ("восстанов", "восстановление"),
+    ];
+    for t in &tokens {
+        for (w, why) in EN {
+            if t == w {
+                return Some(why);
+            }
+        }
+        for (stem, why) in RU {
+            if t.starts_with(stem) {
+                return Some(why);
+            }
+        }
+    }
+    None
+}
+
+fn append_note(mut res: ToolResult, note: &str) -> ToolResult {
+    if let Some(Value::String(s)) = res.content.get_mut(0).and_then(|c| c.get_mut("text")) {
+        s.push('\n');
+        s.push_str(note);
+    }
+    res
+}
+
+/// Write a pending prompt for the DR1XXCode "Рабочий стол" page and wait up to
+/// 60 s for the user's decision. `kind` is "permission" or "confirm".
+#[allow(clippy::too_many_arguments)]
+fn wait_for_user(
+    kind: &str,
+    app: &str,
+    title: &str,
+    tool: &str,
+    action: &str,
+    detail: &str,
+    reason: &str,
+) -> Result<(), String> {
+    if stop_requested() {
+        return Err(STOPPED_MSG.to_string());
+    }
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let ts = now_ms();
+    let id = format!("drx-{ts}-{seq}");
+    let req = PendingRequest {
+        id: id.clone(),
+        kind: kind.to_string(),
+        app: app.to_string(),
+        title: title.to_string(),
+        tool: tool.to_string(),
+        action: action.to_string(),
+        detail: detail.to_string(),
+        reason: reason.to_string(),
+        created_ms: ts,
+    };
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("папка настроек: {e}"))?;
+    let _ = std::fs::remove_file(decision_path());
+    let mut raw = serde_json::to_vec_pretty(&req).map_err(|e| e.to_string())?;
+    raw.push(b'\n');
+    std::fs::write(pending_path(), raw).map_err(|e| format!("desktop-control-pending.json: {e}"))?;
+    log_action(
+        tool,
+        &format!("waiting for user decision: {kind} app={app} action={action}"),
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut decision: Option<String> = None;
+    loop {
+        if stop_requested() {
+            decision = Some("stop".to_string());
+            break;
+        }
+        if let Ok(text) = std::fs::read_to_string(decision_path()) {
+            if let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+                if v.get("id").and_then(|x| x.as_str()) == Some(id.as_str()) {
+                    decision = Some(
+                        v.get("decision")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("deny")
+                            .to_string(),
+                    );
+                    break;
+                }
+            }
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(120));
+    }
+
+    // Only clear the pending prompt when it is still ours.
+    if let Ok(text) = std::fs::read_to_string(pending_path()) {
+        if let Ok(v) = serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')) {
+            if v.get("id").and_then(|x| x.as_str()) == Some(id.as_str()) {
+                let _ = std::fs::remove_file(pending_path());
+            }
+        }
+    }
+    let _ = std::fs::remove_file(decision_path());
+
+    match decision.as_deref() {
+        Some("once") | Some("always") => {
+            if decision.as_deref() == Some("always") && kind == "permission" && !app.is_empty() {
+                allow_app(app);
+            }
+            log_action(tool, &format!("user decision: {} app={app}", decision.as_deref().unwrap_or("")));
+            Ok(())
+        }
+        Some("stop") => {
+            log_action(tool, "aborted: desktop stop");
+            Err(STOPPED_MSG.to_string())
+        }
+        Some(_) => {
+            log_action(tool, &format!("user decision: deny app={app}"));
+            Err(if kind == "confirm" {
+                "Пользователь отклонил действие.".to_string()
+            } else {
+                format!("Пользователь отклонил доступ к приложению {app}.")
+            })
+        }
+        None => {
+            log_action(tool, &format!("timeout waiting for decision app={app}"));
+            Err("Время ожидания подтверждения истекло (60 с). Попробуйте ещё раз.".to_string())
+        }
+    }
+}
+
+fn ensure_permission(app: &str, tool: &str, title: &str, action: &str, detail: &str) -> Result<(), String> {
+    let app = app.trim().to_lowercase();
+    if app.is_empty() {
+        return Err("Не удалось определить приложение (exe).".to_string());
+    }
+    if is_app_allowed(&app) {
+        return Ok(());
+    }
+    let reason = format!(
+        "Модель запрашивает доступ к приложению {app}. Разрешите один раз или навсегда; кнопка «Стоп» отклонит запрос."
+    );
+    wait_for_user("permission", &app, title, tool, action, detail, &reason)
+}
+
+fn confirm_action(app: &str, tool: &str, title: &str, action: &str, detail: &str) -> Result<(), String> {
+    let reason = "Это действие может изменить или удалить данные, что-то отправить или запустить неизвестную программу. Подтвердите его на странице «Рабочий стол» (или нажмите «Стоп»).".to_string();
+    wait_for_user("confirm", app, title, tool, action, detail, &reason)
+}
+
+struct WinInfo {
+    handle: i64,
+    title: String,
+    pid: u32,
+    exe: String,
+    exe_path: String,
+    elevated: bool,
+    rect: (i32, i32, i32, i32),
+    minimized: bool,
+}
+
+fn window_from_handle(handle: i64) -> Result<WinInfo, String> {
+    if !imp::window_valid(handle) {
+        return Err(format!(
+            "Окно с handle {handle} не найдено (возможно, оно закрыто). Вызовите list_windows, чтобы получить актуальные handle."
+        ));
+    }
+    let title = imp::window_title_of(handle);
+    let pid = imp::window_pid(handle);
+    let exe_path = imp::process_exe(pid).unwrap_or_default();
+    let exe = basename_lower(&exe_path);
+    let elevated = if pid > 0 && !exe.is_empty() {
+        imp::process_elevated(pid)
+    } else {
+        true
+    };
+    let rect = imp::window_rect_of(handle).unwrap_or((0, 0, 0, 0));
+    let minimized = imp::window_minimized(handle);
+    Ok(WinInfo {
+        handle,
+        title,
+        pid,
+        exe,
+        exe_path,
+        elevated,
+        rect,
+        minimized,
+    })
+}
+
+fn parse_handle_str(s: &str) -> Option<i64> {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        i64::from_str_radix(hex, 16).ok()
+    } else {
+        t.parse::<i64>().ok()
+    }
+}
+
+/// Resolve the target window from the `window` argument (handle number,
+/// handle string/hex or title substring). Without it the foreground window is
+/// used. `window` may also be passed as `handle` for convenience.
+fn resolve_window(args: &Value) -> Result<WinInfo, String> {
+    let raw = args
+        .get("window")
+        .or_else(|| args.get("handle"))
+        .or_else(|| args.get("target_window"));
+    match raw {
+        None | Some(Value::Null) => {
+            let fg = imp::foreground_hwnd();
+            if fg == 0 {
+                return Err("Нет активного окна. Укажите window (handle или часть заголовка) из list_windows.".to_string());
+            }
+            window_from_handle(fg)
+        }
+        Some(Value::Number(n)) => {
+            let h = n.as_i64().ok_or_else(|| "window: ожидается handle или заголовок".to_string())?;
+            window_from_handle(h)
+        }
+        Some(Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                return Err("window: пустая строка".to_string());
+            }
+            if let Some(h) = parse_handle_str(s) {
+                if imp::window_valid(h) {
+                    return window_from_handle(h);
+                }
+            }
+            let q = s.to_lowercase();
+            let list = imp::list_windows();
+            let lower = |w: &imp::WindowEntry| w.title.to_lowercase();
+            let found = list
+                .iter()
+                .find(|w| lower(w) == q)
+                .or_else(|| list.iter().find(|w| lower(w).contains(&q)));
+            match found {
+                Some(w) => window_from_handle(w.handle),
+                None => Err(format!(
+                    "Окно с заголовком, содержащим \"{s}\", не найдено. Вызовите list_windows."
+                )),
+            }
+        }
+        Some(_) => Err("window: ожидается handle (число/строка) или часть заголовка окна.".to_string()),
+    }
+}
+
+fn guard_window(win: &WinInfo, tool: &str, action: &str) -> Result<(), String> {
+    if let Some(why) = blocked_exe_reason(&win.exe) {
+        log_action(tool, &format!("blocked app={} reason={}", win.exe, why));
+        return Err(format!(
+            "Заблокировано: {why} (приложение {}). Управление этим приложением недоступно.",
+            win.exe
+        ));
+    }
+    if win.exe.is_empty() {
+        log_action(tool, &format!("blocked app=unknown pid={}", win.pid));
+        return Err(format!(
+            "Не удалось определить exe приложения окна «{}» (pid {}). Управление таким окном запрещено (возможно, процесс защищён или запущен от администратора).",
+            clip(&win.title, 60),
+            win.pid
+        ));
+    }
+    if win.elevated {
+        log_action(tool, &format!("blocked app={} reason=elevated", win.exe));
+        return Err(format!(
+            "Приложение {} запущено с правами администратора — управление такими окнами заблокировано.",
+            win.exe
+        ));
+    }
+    if is_app_allowed(&win.exe) {
+        return Ok(());
+    }
+    let title = format!("Доступ к приложению {}", win.exe);
+    let detail = format!("Окно: «{}» (pid {})", clip(&win.title, 80), win.pid);
+    ensure_permission(&win.exe, tool, &title, action, &detail)
+}
+
+fn capture_window_jpeg(
+    handle: i64,
+    max_width: u32,
+    quality: u8,
+) -> Result<(Vec<u8>, u32, u32, String), String> {
+    let (rgba, w, h) = imp::capture_window_rgba(handle)?;
+    let (scaled, ow, oh) = if max_width > 0 && w > max_width {
+        let (tw, th, data) = crate::paste::thumbnail_rgba(w, h, &rgba, max_width);
+        (data, tw, th)
+    } else {
+        (rgba, w, h)
+    };
+    let jpeg = encode_jpeg(&scaled, ow, oh, quality)?;
+    Ok((jpeg, ow, oh, String::new()))
+}
+
+fn format_node(n: &uia::Node) -> String {
+    let mut s = String::new();
+    for _ in 0..n.depth {
+        s.push_str("  ");
+    }
+    s.push_str(&format!("[{}] {}", n.index, n.role));
+    if !n.name.is_empty() {
+        s.push_str(&format!(" \"{}\"", clip(&n.name, 140)));
+    }
+    if !n.automation_id.is_empty() {
+        s.push_str(&format!(" id={}", clip(&n.automation_id, 60)));
+    }
+    if !n.value.is_empty() {
+        s.push_str(&format!(" value=\"{}\"", clip(&n.value, 160)));
+    }
+    if !n.toggle.is_empty() {
+        s.push_str(&format!(" toggle={}", n.toggle));
+    }
+    if !n.expand.is_empty() {
+        s.push_str(&format!(" expand={}", n.expand));
+    }
+    if n.selected == Some(true) {
+        s.push_str(" selected");
+    }
+    if n.focused {
+        s.push_str(" focused");
+    }
+    if !n.enabled {
+        s.push_str(" disabled");
+    }
+    if n.offscreen {
+        s.push_str(" offscreen");
+    }
+    if n.bounds.2 > 0 && n.bounds.3 > 0 {
+        s.push_str(&format!(
+            " bounds=({},{},{},{})",
+            n.bounds.0, n.bounds.1, n.bounds.2, n.bounds.3
+        ));
+    }
+    let acts: Vec<&str> = n
+        .patterns
+        .iter()
+        .map(|p| p.as_str())
+        .filter(|p| !matches!(*p, "focusable" | "readonly"))
+        .collect();
+    if !acts.is_empty() {
+        s.push_str(&format!(" actions=[{}]", acts.join(",")));
+    }
+    s
+}
+
+fn tool_list_apps() -> ToolResult {
+    let list = imp::list_windows();
+    if list.is_empty() {
+        return ToolResult::text("Нет видимых окон приложений.");
+    }
+    let mut map: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for w in &list {
+        let exe = imp::process_exe(w.pid)
+            .map(|p| basename_lower(&p))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("unknown (pid {})", w.pid));
+        map.entry(exe)
+            .or_default()
+            .push(format!("{} (handle {})", clip(&w.title, 70), w.handle));
+    }
+    let mut out = String::from("Приложения с видимыми окнами (app.exe | статус | окна):\n");
+    for (exe, titles) in map {
+        let status = if let Some(why) = blocked_exe_reason(&exe) {
+            format!("заблокировано ({why})")
+        } else if exe.starts_with("unknown") {
+            "заблокировано (не удалось определить exe)".to_string()
+        } else if is_app_allowed(&exe) {
+            "разрешено".to_string()
+        } else {
+            "спросит разрешение при первом обращении".to_string()
+        };
+        out.push_str(&format!("{exe} | {status} | {}\n", titles.join("; ")));
+    }
+    ToolResult::text(out)
+}
+
+fn tool_window_list() -> ToolResult {
+    let list = imp::list_windows();
+    if list.is_empty() {
+        return ToolResult::text("Нет видимых окон.");
+    }
+    let mut out = String::from(
+        "Видимые окна (handle | app.exe | pid | rect | flags | статус | заголовок):\n",
+    );
+    for w in &list {
+        let path = imp::process_exe(w.pid).unwrap_or_default();
+        let exe = basename_lower(&path);
+        let status = if exe.is_empty() {
+            "blocked:unknown".to_string()
+        } else if let Some(why) = blocked_exe_reason(&exe) {
+            format!("blocked:{why}")
+        } else if imp::process_elevated(w.pid) {
+            "blocked:elevated".to_string()
+        } else if is_app_allowed(&exe) {
+            "allowed".to_string()
+        } else {
+            "ask".to_string()
+        };
+        out.push_str(&format!(
+            "{} | {} | pid {} | x={} y={} {}x{} |{}{} | {} | {}\n",
+            w.handle,
+            if exe.is_empty() { "?" } else { &exe },
+            w.pid,
+            w.x,
+            w.y,
+            w.width,
+            w.height,
+            if w.focused { " focused" } else { "" },
+            if w.minimized { " minimized" } else { "" },
+            status,
+            clip(&w.title, 90)
+        ));
+    }
+    ToolResult::text(out)
+}
+
+fn tool_get_window_state(args: &Value) -> ToolResult {
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    if let Err(e) = guard_window(
+        &win,
+        "get_window_state",
+        &format!("Чтение состояния окна «{}»", clip(&win.title, 80)),
+    ) {
+        return ToolResult::error(e);
+    }
+    let max_depth = arg_i64(args, "max_depth").unwrap_or(7).clamp(1, 16) as usize;
+    let max_nodes = arg_i64(args, "max_nodes").unwrap_or(400).clamp(10, 1500) as usize;
+    let snap = match uia::snapshot(win.handle as isize, max_depth, max_nodes) {
+        Ok(s) => s,
+        Err(e) => return ToolResult::error(e),
+    };
+    let mut text = String::new();
+    text.push_str(&format!(
+        "Window: \"{}\" | app: {} | pid {} | handle {} | rect x={} y={} {}x{}{}\n",
+        clip(&win.title, 120),
+        if win.exe.is_empty() { "?" } else { &win.exe },
+        win.pid,
+        win.handle,
+        win.rect.0,
+        win.rect.1,
+        win.rect.2,
+        win.rect.3,
+        if win.minimized { " | minimized" } else { "" }
+    ));
+    text.push_str(&format!(
+        "Snapshot: {} element(s) (max_depth={max_depth}, max_nodes={max_nodes}){}\n",
+        snap.nodes.len(),
+        if snap.truncated {
+            " — дерево обрезано лимитом; увеличьте max_nodes/max_depth"
+        } else {
+            ""
+        }
+    ));
+    if snap.first {
+        text.push_str("Diff: первый снимок этого окна (полное дерево ниже).\n");
+    } else if snap.diff.is_empty() {
+        text.push_str("Diff: без изменений с прошлого снимка.\n");
+    } else {
+        text.push_str(&format!(
+            "Diff ({} изменение(й) с прошлого снимка; + добавлено, - удалено, ~ изменено):\n",
+            snap.diff.len()
+        ));
+        for l in &snap.diff {
+            text.push_str(l);
+            text.push('\n');
+        }
+    }
+    text.push_str("Tree ([index] используется в click/set_value/perform_secondary_action; x/y в click — пиксели окна, bounds — экранные пиксели):\n");
+    for n in &snap.nodes {
+        text.push_str(&format_node(n));
+        text.push('\n');
+    }
+    let mut res = ToolResult::text(text);
+    if arg_bool(args, "screenshot", true) {
+        let max_w = arg_i64(args, "max_width").unwrap_or(1400).clamp(0, 4000) as u32;
+        match capture_window_jpeg(win.handle, max_w, quality_arg(args)) {
+            Ok((jpeg, ow, oh, _)) => {
+                let scale = ow as f64 / win.rect.2.max(1) as f64;
+                res = append_note(
+                    res,
+                    &format!(
+                        "Screenshot: окно {}x{} -> изображение {ow}x{oh} (масштаб {scale:.3}). Координаты x/y для click — пиксели окна {}x{} (от левого верхнего угла окна).{}",
+                        win.rect.2,
+                        win.rect.3,
+                        win.rect.2,
+                        win.rect.3,
+                        if win.minimized {
+                            " Окно свёрнуто — разверните его через activate_window."
+                        } else {
+                            ""
+                        }
+                    ),
+                );
+                res = res.with_image(&jpeg);
+            }
+            Err(e) => {
+                res = append_note(res, &format!("(скриншот окна недоступен: {e})"));
+            }
+        }
+    }
+    res
+}
+
+fn mouse_click_at(button: &str, count: u32) -> Result<(), String> {
+    for i in 0..count {
+        imp::mouse_button(button, true)?;
+        std::thread::sleep(std::time::Duration::from_millis(28));
+        imp::mouse_button(button, false)?;
+        if i + 1 < count {
+            std::thread::sleep(std::time::Duration::from_millis(70));
+        }
+    }
+    Ok(())
+}
+
+fn describe_click(args: &Value) -> String {
+    let button = arg_str(args, "button").unwrap_or("left");
+    if let Some(idx) = arg_i64(args, "element_index").or_else(|| arg_i64(args, "index")).or_else(|| arg_i64(args, "element")) {
+        format!("Клик {button} по элементу [{idx}]")
+    } else if let (Some(x), Some(y)) = (arg_i64(args, "x"), arg_i64(args, "y")) {
+        format!("Клик {button} в точке окна ({x}, {y})")
+    } else {
+        format!("Клик {button}")
+    }
+}
+
+fn pattern_click(hwnd: isize, idx: usize, patterns: &[String]) -> Result<String, String> {
+    let has = |p: &str| patterns.iter().any(|x| x == p);
+    if has("invoke") {
+        uia::invoke(hwnd, idx)?;
+        return Ok("Invoked".to_string());
+    }
+    if has("toggle") {
+        uia::toggle(hwnd, idx)?;
+        return Ok("Toggled".to_string());
+    }
+    if has("expand") {
+        uia::toggle_expand(hwnd, idx)?;
+        return Ok("Toggled expand/collapse".to_string());
+    }
+    if has("select") {
+        uia::select_item(hwnd, idx)?;
+        return Ok("Selected".to_string());
+    }
+    if has("default") {
+        uia::default_action(hwnd, idx)?;
+        return Ok("Performed default action on".to_string());
+    }
+    if has("focusable") {
+        uia::focus_element(hwnd, idx)?;
+        return Ok("Focused".to_string());
+    }
+    Err("Элемент не имеет видимых границ и не поддерживает Invoke/Toggle/Select/Default. Разверните окно через activate_window и кликните по координатам окна (x, y).".to_string())
+}
+
+fn tool_win_click(args: &Value) -> ToolResult {
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    let action = describe_click(args);
+    if let Err(e) = guard_window(&win, "click", &action) {
+        return ToolResult::error(e);
+    }
+    let button = arg_str(args, "button").unwrap_or("left").to_lowercase();
+    let button = match button.as_str() {
+        "left" | "right" | "middle" => button,
+        other => return ToolResult::error(format!("Неизвестная кнопка мыши: {other}")),
+    };
+    let count = if arg_bool(args, "double_click", false) || arg_bool(args, "double", false) {
+        2
+    } else {
+        arg_i64(args, "count").unwrap_or(1).clamp(1, 3) as u32
+    };
+    let idx = arg_i64(args, "element_index")
+        .or_else(|| arg_i64(args, "index"))
+        .or_else(|| arg_i64(args, "element"));
+    if let Some(idx) = idx {
+        if idx <= 0 {
+            return ToolResult::error("element_index начинается с 1 (см. get_window_state).");
+        }
+        let idx = idx as usize;
+        let (role, name, patterns) = match uia::element_info(win.handle as isize, idx) {
+            Ok(v) => v,
+            Err(e) => return ToolResult::error(e),
+        };
+        if let Some(word) = danger_in_label(&name) {
+            let act = format!("{word}: нажать [{idx}] {role} \"{}\"", clip(&name, 80));
+            if let Err(e) = confirm_action(&win.exe, "click", &act, &act, &format!("Окно «{}»", clip(&win.title, 80))) {
+                return ToolResult::error(e);
+            }
+        }
+        let mut b = match uia::element_bounds(win.handle as isize, idx) {
+            Ok(b) => b,
+            Err(e) => return ToolResult::error(e),
+        };
+        let wr = win.rect;
+        let cx0 = b.0 + b.2 / 2;
+        let cy0 = b.1 + b.3 / 2;
+        let outside = b.2 <= 0
+            || b.3 <= 0
+            || cx0 < wr.0
+            || cx0 > wr.0 + wr.2
+            || cy0 < wr.1
+            || cy0 > wr.1 + wr.3;
+        if outside && uia::scroll_into_view(win.handle as isize, idx) {
+            std::thread::sleep(std::time::Duration::from_millis(180));
+            b = uia::element_bounds(win.handle as isize, idx).unwrap_or(b);
+        }
+        let _ = imp::focus_window(Some(win.handle), None);
+        if b.2 > 0 && b.3 > 0 {
+            let cx = b.0 + b.2 / 2;
+            let cy = b.1 + b.3 / 2;
+            if let Err(e) = imp::move_cursor(cx, cy) {
+                return ToolResult::error(e);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            if let Err(e) = mouse_click_at(&button, count) {
+                return ToolResult::error(e);
+            }
+            ToolResult::text(format!(
+                "Clicked [{idx}] {role} \"{}\" with {button}{} in {} (\"{}\") at screen ({cx}, {cy}). Проверьте результат через get_window_state.",
+                clip(&name, 80),
+                if count > 1 { format!(" x{count}") } else { String::new() },
+                win.exe,
+                clip(&win.title, 60)
+            ))
+        } else {
+            match pattern_click(win.handle as isize, idx, &patterns) {
+                Ok(how) => ToolResult::text(format!(
+                    "{how} [{idx}] {role} \"{}\" in {}. Проверьте результат через get_window_state.",
+                    clip(&name, 80),
+                    win.exe
+                )),
+                Err(e) => ToolResult::error(e),
+            }
+        }
+    } else if let (Some(x), Some(y)) = (arg_i64(args, "x"), arg_i64(args, "y")) {
+        if x < 0 || y < 0 || x >= win.rect.2 as i64 || y >= win.rect.3 as i64 {
+            return ToolResult::error(format!(
+                "Координаты ({x}, {y}) вне окна (размер {}x{}). x/y — пиксели относительно левого верхнего угла окна.",
+                win.rect.2, win.rect.3
+            ));
+        }
+        let _ = imp::focus_window(Some(win.handle), None);
+        let sx = win.rect.0 + x as i32;
+        let sy = win.rect.1 + y as i32;
+        if let Err(e) = imp::move_cursor(sx, sy) {
+            return ToolResult::error(e);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        if let Err(e) = mouse_click_at(&button, count) {
+            return ToolResult::error(e);
+        }
+        ToolResult::text(format!(
+            "Clicked {button}{} at window ({x}, {y}) = screen ({sx}, {sy}) in {} (\"{}\"). Проверьте результат через get_window_state.",
+            if count > 1 { format!(" x{count}") } else { String::new() },
+            win.exe,
+            clip(&win.title, 60)
+        ))
+    } else {
+        ToolResult::error("Укажите element_index (из get_window_state) или x и y в пикселях окна.")
+    }
+}
+
+fn tool_win_type_text(args: &Value) -> ToolResult {
+    let text = arg_str(args, "text").unwrap_or("");
+    let submit = arg_bool(args, "submit", false);
+    if text.is_empty() && !submit {
+        return ToolResult::error("text is required");
+    }
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    let action = format!(
+        "Ввод текста ({} симв.){}",
+        text.chars().count(),
+        if submit { " + Enter" } else { "" }
+    );
+    if let Err(e) = guard_window(&win, "type_text", &action) {
+        return ToolResult::error(e);
+    }
+    let mut focused_note = String::new();
+    if let Some(idx) = arg_i64(args, "element_index")
+        .or_else(|| arg_i64(args, "index"))
+        .or_else(|| arg_i64(args, "element"))
+    {
+        if idx > 0 {
+            match uia::focus_element(win.handle as isize, idx as usize) {
+                Ok(()) => focused_note = format!(" (фокус на элементе [{idx}])"),
+                Err(e) => return ToolResult::error(format!("Не удалось сфокусировать элемент [{idx}]: {e}")),
+            }
+        }
+    }
+    let _ = imp::focus_window(Some(win.handle), None);
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    if !text.is_empty() {
+        let interval = arg_i64(args, "interval_ms").unwrap_or(2).clamp(0, 200) as u64;
+        if let Err(e) = imp::type_text(text, interval) {
+            return ToolResult::error(e);
+        }
+    }
+    if submit {
+        std::thread::sleep(std::time::Duration::from_millis(70));
+        if let Err(e) = imp::press_key("enter", 1) {
+            return ToolResult::error(e);
+        }
+    }
+    ToolResult::text(format!(
+        "Typed {} char(s){}{focused_note} into {} (\"{}\"). Проверьте результат через get_window_state.",
+        text.chars().count(),
+        if submit { " + Enter" } else { "" },
+        win.exe,
+        clip(&win.title, 60)
+    ))
+}
+
+fn tool_win_press_key(args: &Value) -> ToolResult {
+    let keys = arg_str(args, "keys")
+        .or_else(|| arg_str(args, "combo"))
+        .or_else(|| arg_str(args, "key"))
+        .unwrap_or("")
+        .trim();
+    if keys.is_empty() {
+        return ToolResult::error("keys is required (e.g. \"enter\", \"ctrl+c\", \"tab\").");
+    }
+    let repeat = arg_i64(args, "repeat").unwrap_or(1).clamp(1, 20) as u32;
+    let norm: String = keys.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    let blocked_combo = matches!(
+        norm.as_str(),
+        "win+r" | "win+r" | "win+x" | "ctrl+shift+esc" | "ctrl+alt+delete" | "ctrl+alt+del"
+    );
+    if blocked_combo {
+        return ToolResult::error(format!(
+            "Сочетание {keys} заблокировано: оно открывает системные диалоги (Выполнить / безопасность Windows)."
+        ));
+    }
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    let action = format!("Нажатие клавиш {keys}{}", if repeat > 1 { format!(" x{repeat}") } else { String::new() });
+    if let Err(e) = guard_window(&win, "press_key", &action) {
+        return ToolResult::error(e);
+    }
+    let _ = imp::focus_window(Some(win.handle), None);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    if let Err(e) = imp::press_key(keys, repeat) {
+        return ToolResult::error(e);
+    }
+    ToolResult::text(format!(
+        "Pressed {keys}{} in {} (\"{}\").",
+        if repeat > 1 { format!(" x{repeat}") } else { String::new() },
+        win.exe,
+        clip(&win.title, 60)
+    ))
+}
+
+fn tool_win_scroll(args: &Value) -> ToolResult {
+    let dir = arg_str(args, "direction").unwrap_or("down").to_lowercase();
+    if !matches!(dir.as_str(), "up" | "down" | "left" | "right") {
+        return ToolResult::error(format!("Неизвестное направление прокрутки: {dir}"));
+    }
+    let amount = arg_i64(args, "amount").unwrap_or(3).clamp(1, 30) as i32;
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    let action = format!("Прокрутка {dir} x{amount}");
+    if let Err(e) = guard_window(&win, "scroll", &action) {
+        return ToolResult::error(e);
+    }
+    let idx = arg_i64(args, "element_index")
+        .or_else(|| arg_i64(args, "index"))
+        .or_else(|| arg_i64(args, "element"))
+        .map(|v| v.max(0) as usize);
+    if let Some(idx) = idx {
+        match uia::scroll_pattern(win.handle as isize, idx, &dir, amount) {
+            Ok(true) => {
+                return ToolResult::text(format!(
+                    "Scrolled {dir} x{amount} via UI Automation in {} (\"{}\").",
+                    win.exe,
+                    clip(&win.title, 60)
+                ));
+            }
+            Ok(false) => {}
+            Err(e) => return ToolResult::error(e),
+        }
+    } else if let Ok(true) = uia::scroll_pattern(win.handle as isize, 0, &dir, amount) {
+        return ToolResult::text(format!(
+            "Scrolled {dir} x{amount} via UI Automation in {} (\"{}\").",
+            win.exe,
+            clip(&win.title, 60)
+        ));
+    }
+    // Fallback: mouse wheel at the element / window-relative point / window center.
+    let _ = imp::focus_window(Some(win.handle), None);
+    let (wx, wy) = match (arg_i64(args, "x"), arg_i64(args, "y")) {
+        (Some(x), Some(y)) => (x as i32, y as i32),
+        _ => {
+            let mut px = win.rect.2 / 2;
+            let mut py = win.rect.3 / 2;
+            if let Some(idx) = idx {
+                if let Ok(b) = uia::element_bounds(win.handle as isize, idx) {
+                    if b.2 > 0 && b.3 > 0 {
+                        px = b.0 + b.2 / 2 - win.rect.0;
+                        py = b.1 + b.3 / 2 - win.rect.1;
+                    }
+                }
+            }
+            (px, py)
+        }
+    };
+    let sx = win.rect.0 + wx.clamp(0, win.rect.2.max(1) - 1);
+    let sy = win.rect.1 + wy.clamp(0, win.rect.3.max(1) - 1);
+    if let Err(e) = imp::move_cursor(sx, sy) {
+        return ToolResult::error(e);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    if let Err(e) = imp::mouse_wheel(&dir, amount) {
+        return ToolResult::error(e);
+    }
+    ToolResult::text(format!(
+        "Scrolled {dir} x{amount} with mouse wheel at screen ({sx}, {sy}) in {} (\"{}\").",
+        win.exe,
+        clip(&win.title, 60)
+    ))
+}
+
+fn tool_win_drag(args: &Value) -> ToolResult {
+    let (Some(fx), Some(fy), Some(tx), Some(ty)) = (
+        arg_i64(args, "from_x"),
+        arg_i64(args, "from_y"),
+        arg_i64(args, "to_x"),
+        arg_i64(args, "to_y"),
+    ) else {
+        return ToolResult::error(
+            "from_x, from_y, to_x, to_y are required (window-relative pixels).",
+        );
+    };
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    let action = format!("Перетаскивание ({fx}, {fy}) -> ({tx}, {ty})");
+    if let Err(e) = guard_window(&win, "drag", &action) {
+        return ToolResult::error(e);
+    }
+    for (label, v, lim) in [("from_x", fx, win.rect.2), ("to_x", tx, win.rect.2), ("from_y", fy, win.rect.3), ("to_y", ty, win.rect.3)] {
+        if v < 0 || v >= lim as i64 {
+            return ToolResult::error(format!(
+                "{label}={v} вне окна (размер {}x{}). Координаты — пиксели окна.",
+                win.rect.2, win.rect.3
+            ));
+        }
+    }
+    let button = arg_str(args, "button").unwrap_or("left");
+    let duration = arg_i64(args, "duration_ms").unwrap_or(350).clamp(60, 5000) as u64;
+    let _ = imp::focus_window(Some(win.handle), None);
+    let sx0 = win.rect.0 + fx as i32;
+    let sy0 = win.rect.1 + fy as i32;
+    let sx1 = win.rect.0 + tx as i32;
+    let sy1 = win.rect.1 + ty as i32;
+    if let Err(e) = imp::move_cursor(sx0, sy0) {
+        return ToolResult::error(e);
+    }
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    if let Err(e) = imp::mouse_button(button, true) {
+        return ToolResult::error(e);
+    }
+    let steps = (duration / 15).clamp(6, 80);
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        let x = sx0 as f64 + (sx1 - sx0) as f64 * t;
+        let y = sy0 as f64 + (sy1 - sy0) as f64 * t;
+        let _ = imp::move_cursor(x.round() as i32, y.round() as i32);
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    if let Err(e) = imp::mouse_button(button, false) {
+        return ToolResult::error(e);
+    }
+    ToolResult::text(format!(
+        "Dragged {button} in window from ({fx}, {fy}) to ({tx}, {ty}) over {duration} ms ({} , \"{}\").",
+        win.exe,
+        clip(&win.title, 60)
+    ))
+}
+
+fn tool_set_value(args: &Value) -> ToolResult {
+    let Some(idx) = arg_i64(args, "element_index")
+        .or_else(|| arg_i64(args, "index"))
+        .or_else(|| arg_i64(args, "element"))
+    else {
+        return ToolResult::error("element_index is required (from get_window_state).");
+    };
+    let value = match args.get("value") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::Bool(b)) => b.to_string(),
+        _ => return ToolResult::error("value is required."),
+    };
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    let action = format!("Установка значения элемента [{idx}]: \"{}\"", clip(&value, 60));
+    if let Err(e) = guard_window(&win, "set_value", &action) {
+        return ToolResult::error(e);
+    }
+    if idx <= 0 {
+        return ToolResult::error("element_index начинается с 1 (см. get_window_state).");
+    }
+    let idx = idx as usize;
+    let (role, name, _patterns) = match uia::element_info(win.handle as isize, idx) {
+        Ok(v) => v,
+        Err(e) => return ToolResult::error(e),
+    };
+    if let Some(word) = danger_in_label(&name) {
+        let act = format!("{word}: изменить [{idx}] {role} \"{}\"", clip(&name, 80));
+        if let Err(e) = confirm_action(&win.exe, "set_value", &act, &act, &format!("Окно «{}»", clip(&win.title, 80))) {
+            return ToolResult::error(e);
+        }
+    }
+    if let Err(e) = uia::set_value(win.handle as isize, idx, &value) {
+        return ToolResult::error(e);
+    }
+    ToolResult::text(format!(
+        "Set value of [{idx}] {role} \"{}\" to \"{}\" in {} (\"{}\"). Проверьте результат через get_window_state.",
+        clip(&name, 80),
+        clip(&value, 80),
+        win.exe,
+        clip(&win.title, 60)
+    ))
+}
+
+fn tool_secondary_action(args: &Value) -> ToolResult {
+    let Some(idx) = arg_i64(args, "element_index")
+        .or_else(|| arg_i64(args, "index"))
+        .or_else(|| arg_i64(args, "element"))
+    else {
+        return ToolResult::error("element_index is required (from get_window_state).");
+    };
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    let action_arg = arg_str(args, "action").unwrap_or("").trim().to_lowercase();
+    let action = format!(
+        "Дополнительное действие{} элемента [{idx}]",
+        if action_arg.is_empty() { String::new() } else { format!(" {action_arg}") }
+    );
+    if let Err(e) = guard_window(&win, "perform_secondary_action", &action) {
+        return ToolResult::error(e);
+    }
+    if idx <= 0 {
+        return ToolResult::error("element_index начинается с 1 (см. get_window_state).");
+    }
+    let idx = idx as usize;
+    let (role, name, patterns) = match uia::element_info(win.handle as isize, idx) {
+        Ok(v) => v,
+        Err(e) => return ToolResult::error(e),
+    };
+    let has = |p: &str| patterns.iter().any(|x| x == p);
+    let chosen = if !action_arg.is_empty() {
+        action_arg.as_str()
+    } else if has("toggle") {
+        "toggle"
+    } else if has("expand") {
+        "expand"
+    } else if has("select") {
+        "select"
+    } else if has("invoke") {
+        "invoke"
+    } else if has("default") {
+        "default"
+    } else if has("scrollitem") {
+        "scroll_into_view"
+    } else {
+        return ToolResult::error(format!(
+            "У элемента [{idx}] {role} \"{}\" нет дополнительных действий (actions=[{}]).",
+            clip(&name, 60),
+            patterns.join(",")
+        ));
+    };
+    if matches!(chosen, "toggle" | "select" | "invoke" | "default" | "expand" | "collapse") {
+        if let Some(word) = danger_in_label(&name) {
+            let act = format!("{word}: {chosen} [{idx}] {role} \"{}\"", clip(&name, 80));
+            if let Err(e) = confirm_action(
+                &win.exe,
+                "perform_secondary_action",
+                &act,
+                &act,
+                &format!("Окно «{}»", clip(&win.title, 80)),
+            ) {
+                return ToolResult::error(e);
+            }
+        }
+    }
+    let h = win.handle as isize;
+    let result: Result<String, String> = match chosen {
+        "toggle" => uia::toggle(h, idx).map(|_| "Toggled".to_string()),
+        "expand" => uia::set_expand(h, idx, true).map(|_| "Expanded".to_string()),
+        "collapse" => uia::set_expand(h, idx, false).map(|_| "Collapsed".to_string()),
+        "select" | "selection" => uia::select_item(h, idx).map(|_| "Selected".to_string()),
+        "invoke" => uia::invoke(h, idx).map(|_| "Invoked".to_string()),
+        "default" | "default_action" | "do_default_action" => {
+            uia::default_action(h, idx).map(|_| "Performed default action".to_string())
+        }
+        "scroll_into_view" | "scrollintoview" => {
+            if uia::scroll_into_view(h, idx) {
+                Ok("Scrolled into view".to_string())
+            } else {
+                Err(format!("Элемент [{idx}] не поддерживает ScrollIntoView."))
+            }
+        }
+        "focus" => uia::focus_element(h, idx).map(|_| "Focused".to_string()),
+        other => Err(format!(
+            "Неизвестное действие \"{other}\". Доступны: toggle, expand, collapse, select, invoke, default, scroll_into_view, focus."
+        )),
+    };
+    match result {
+        Ok(how) => ToolResult::text(format!(
+            "{how}: [{idx}] {role} \"{}\" in {} (\"{}\").",
+            clip(&name, 80),
+            win.exe,
+            clip(&win.title, 60)
+        )),
+        Err(e) => ToolResult::error(e),
+    }
+}
+
+/// Block reason for a launch target (shared by launch_app and the legacy
+/// computer_launch tool). Returns None when the target looks like a normal exe.
+fn launch_block_reason(target: &str) -> Option<String> {
+    let t = target.trim().to_lowercase();
+    if t.is_empty() {
+        return Some("пустая цель запуска".to_string());
+    }
+    if t.starts_with("http://") || t.starts_with("https://") || t.starts_with("mailto:") {
+        return None;
+    }
+    let base = basename_lower(&t);
+    let with_ext = if base.contains('.') { base.clone() } else { format!("{base}.exe") };
+    if let Some(why) = blocked_exe_reason(&with_ext) {
+        return Some(why.to_string());
+    }
+    if let Some(ext) = with_ext.rsplit('.').next() {
+        if BLOCKED_SCRIPT_EXTS.contains(&ext) {
+            return Some(format!(
+                "запуск файлов .{ext} (сценарии, установщики, ярлыки) через инструменты рабочего стола запрещён"
+            ));
+        }
+    }
+    None
+}
+
+fn launch_exe_name(target: &str) -> String {
+    let base = basename_lower(target);
+    if base.contains('.') {
+        base
+    } else {
+        format!("{base}.exe")
+    }
+}
+
+fn tool_launch_app(args: &Value) -> ToolResult {
+    let Some(target_raw) = arg_str(args, "target")
+        .or_else(|| arg_str(args, "app"))
+        .or_else(|| arg_str(args, "path"))
+    else {
+        return ToolResult::error("target is required (имя или путь к .exe, например \"notepad\" или \"C:\\\\Windows\\\\notepad.exe\").");
+    };
+    let target = target_raw.trim();
+    if target.is_empty() {
+        return ToolResult::error("target is empty");
+    }
+    if target.starts_with("http://") || target.starts_with("https://") || target.starts_with("mailto:") {
+        return ToolResult::error(
+            "launch_app запускает только программы (.exe). Для ссылок используйте старый инструмент computer_launch.",
+        );
+    }
+    if let Some(why) = launch_block_reason(target) {
+        log_action("launch_app", &format!("blocked target={} reason={}", clip(target, 80), why));
+        return ToolResult::error(format!("Заблокировано: {why}."));
+    }
+    let exe = launch_exe_name(target);
+    let ext = exe.rsplit('.').next().unwrap_or("");
+    if ext != "exe" {
+        return ToolResult::error(format!(
+            "launch_app запускает только программы .exe (получено \"{exe}\")."
+        ));
+    }
+    if let Some(why) = blocked_exe_reason(&exe) {
+        return ToolResult::error(format!("Заблокировано: {why}."));
+    }
+    let cmd_args = arg_str(args, "args").filter(|s| !s.trim().is_empty());
+    let action = format!(
+        "Запуск {exe}{}",
+        cmd_args.map(|a| format!(" с аргументами: {}", clip(a, 80))).unwrap_or_default()
+    );
+    if let Err(e) = ensure_permission(
+        &exe,
+        "launch_app",
+        &format!("Запуск приложения {exe}"),
+        &action,
+        &format!("Цель: {}", clip(target, 120)),
+    ) {
+        return ToolResult::error(e);
+    }
+    let looks_like_path = target.contains('/') || target.contains('\\') || target.contains(':');
+    let known = KNOWN_LAUNCH_APPS.contains(&exe.as_str());
+    if !known || looks_like_path && !target.to_lowercase().contains("\\windows\\") {
+        if let Err(e) = confirm_action(
+            &exe,
+            "launch_app",
+            &format!("Запуск неизвестного приложения {exe}"),
+            &action,
+            &format!("Цель: {}{}", clip(target, 120), cmd_args.map(|a| format!(" | аргументы: {}", clip(a, 80))).unwrap_or_default()),
+        ) {
+            return ToolResult::error(e);
+        }
+    }
+    if let Err(e) = imp::launch_target(target, cmd_args) {
+        return ToolResult::error(e);
+    }
+    let wait = arg_i64(args, "wait_ms").unwrap_or(1500).clamp(0, 20_000) as u64;
+    if wait > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    }
+    let mut opened: Vec<String> = Vec::new();
+    for w in imp::list_windows() {
+        let wexe = imp::process_exe(w.pid).map(|p| basename_lower(&p)).unwrap_or_default();
+        if wexe == exe {
+            opened.push(format!("\"{}\" (handle {})", clip(&w.title, 70), w.handle));
+        }
+    }
+    let tail = if opened.is_empty() {
+        "Окно пока не появилось — подождите и вызовите list_windows или get_window_state."
+            .to_string()
+    } else {
+        format!("Окна: {}", opened.join("; "))
+    };
+    ToolResult::text(format!("Launched: {target}. {tail}"))
+}
+
+fn tool_activate_window(args: &Value) -> ToolResult {
+    let win = match resolve_window(args) {
+        Ok(w) => w,
+        Err(e) => return ToolResult::error(e),
+    };
+    let action = format!("Активация окна «{}»", clip(&win.title, 80));
+    if let Err(e) = guard_window(&win, "activate_window", &action) {
+        return ToolResult::error(e);
+    }
+    match imp::focus_window(Some(win.handle), None) {
+        Ok(found) => ToolResult::text(format!(
+            "Activated window: {found} (app {}). Вызовите get_window_state, чтобы увидеть актуальное дерево и скриншот.",
+            win.exe
+        )),
+        Err(e) => ToolResult::error(e),
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[test]
+    fn dangerous_labels_are_detected() {
+        for label in [
+            "Delete",
+            "Remove file",
+            "DeleteAllChats",
+            "Send message",
+            "Оплатить",
+            "Удалить чат",
+            "Подтвердить",
+            "Очистить корзину",
+            "Сбросить настройки",
+            "Uninstall",
+            "Publish",
+        ] {
+            assert!(danger_in_label(label).is_some(), "expected dangerous: {label}");
+        }
+        for label in ["Cancel", "Save", "Отмена", "Сохранить", "OK", "Открыть", "Копировать", ""] {
+            assert!(danger_in_label(label).is_none(), "expected harmless: {label}");
+        }
+    }
+
+    #[test]
+    fn launch_guard_blocks_scripts_terminals_and_self() {
+        for target in [
+            "cmd",
+            "powershell.exe",
+            "pwsh",
+            "C:\\Windows\\System32\\WindowsTerminal.exe",
+            "C:\\temp\\run.bat",
+            "C:\\temp\\script.ps1",
+            "C:\\temp\\setup.msi",
+            "C:\\temp\\link.lnk",
+            "dr1xxcode.exe",
+            "opencode-cli.exe",
+        ] {
+            assert!(launch_block_reason(target).is_some(), "expected blocked: {target}");
+        }
+        for target in ["notepad", "C:\\Windows\\notepad.exe", "calc.exe", "https://example.com"] {
+            assert!(launch_block_reason(target).is_none(), "expected allowed: {target}");
+        }
+    }
+
+    #[test]
+    fn clip_flattens_newlines_and_truncates() {
+        assert_eq!(clip("a\nb\tc", 100), "a\\nb\\tc");
+        assert_eq!(clip("abcdef", 3), "abc…");
     }
 }

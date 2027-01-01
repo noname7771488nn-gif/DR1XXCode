@@ -292,6 +292,9 @@ impl App {
         ui.add_space(8.);
         let sid = self.current_sid.as_deref();
         let data = self.context.as_ref().filter(|d| Some(d.sid.as_str()) == sid);
+        let mut set_window: Option<u64> = None;
+        let mut ask_window: Option<u64> = None;
+        let mut cancel_window = false;
         egui::ScrollArea::vertical()
             .id_salt(("inspector", sid, self.context_raw))
             .auto_shrink([false, false])
@@ -308,6 +311,134 @@ impl App {
                         },
                     );
                     ui.add_space(8.);
+                }
+                // ---- Context window override (opencode.json providers.*.models.*.limit.context) ----
+                {
+                    let configured = crate::provider::context_tokens();
+                    ui.add_space(10.);
+                    ui.label(
+                        RichText::new("Окно контекста")
+                            .size(13.)
+                            .strong()
+                            .color(text_strong()),
+                    );
+                    ui.add_space(2.);
+                    ui.label(
+                        RichText::new(if configured == 0 {
+                            "Сейчас: значение движка по умолчанию".to_string()
+                        } else {
+                            format!("Сейчас: {} токенов", fmt_group(configured))
+                        })
+                        .size(11.5)
+                        .color(text_faint()),
+                    );
+                    ui.add_space(6.);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        for (label, tokens) in [
+                            ("200K", 200_000u64),
+                            ("500K", 500_000u64),
+                            ("1M", 1_000_000u64),
+                            ("2M", 2_000_000u64),
+                            ("Сброс", 0u64),
+                        ] {
+                            let active = if tokens == 0 {
+                                configured == 0
+                            } else {
+                                configured == tokens
+                            };
+                            let btn = egui::Button::new(
+                                RichText::new(label)
+                                    .size(11.5)
+                                    .strong()
+                                    .color(if active { on_accent() } else { text_muted() }),
+                            )
+                            .fill(if active { accent() } else { card2() })
+                            .stroke(Stroke::new(
+                                1.0,
+                                if active { accent() } else { border() },
+                            ))
+                            .corner_radius(7);
+                            if ui.add_enabled(!active, btn).clicked() {
+                                ask_window = Some(tokens);
+                            }
+                        }
+                    });
+                    ui.add_space(4.);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Влияет на лимит контекста в opencode.json (с резервной копией), момент авто-сжатия и полосу «Контекст». «Сброс» возвращает значение движка.")
+                                .size(11.0)
+                                .color(text_faint()),
+                        )
+                        .wrap(),
+                    );
+                    let confirming = self.context_window_confirm;
+                    if let Some(tokens) = confirming {
+                        ui.add_space(6.);
+                        egui::Frame::NONE
+                            .fill(mix(card(), warning(), 0.12))
+                            .stroke(Stroke::new(1.0, mix(border(), warning(), 0.55)))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::symmetric(9, 8))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(if tokens == 0 {
+                                        "Сбросить окно контекста на значение движка?"
+                                    } else {
+                                        "Изменить окно контекста?"
+                                    })
+                                    .size(12.0)
+                                    .strong()
+                                    .color(text_strong()),
+                                );
+                                ui.add_space(3.);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(if tokens == 0 {
+                                            "Override будет убран из opencode.json (прежние значения вернутся), движок перезагрузит конфиг. Авто-сжатие снова будет срабатывать по лимиту движка (обычно 200K).".to_string()
+                                        } else {
+                                            format!(
+                                                "Будет установлен лимит {} токенов: чат дольше остаётся без сжатия и лучше помнит историю, но каждый запрос становится тяжелее и медленнее, а на очень длинном контексте модель может хуже удерживать детали. Это заявленный лимит для движка, а не гарантия модели: если реальный лимит провайдера меньше, запрос может упасть с ошибкой переполнения контекста — тогда выберите 200K или «Сброс».",
+                                                fmt_group(tokens)
+                                            )
+                                        })
+                                        .size(11.0)
+                                        .color(text_muted()),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add_space(6.);
+                                ui.horizontal(|ui| {
+                                    let ok_label = if tokens == 0 { "Сбросить" } else { "Применить" };
+                                    let ok_btn = egui::Button::new(
+                                        RichText::new(ok_label)
+                                            .size(11.5)
+                                            .strong()
+                                            .color(on_accent()),
+                                    )
+                                    .fill(if tokens == 0 { accent() } else { warning() })
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(7);
+                                    if ui.add(ok_btn).clicked() {
+                                        set_window = Some(tokens);
+                                        cancel_window = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("Отмена").size(11.5))
+                                                .corner_radius(7),
+                                        )
+                                        .clicked()
+                                    {
+                                        cancel_window = true;
+                                    }
+                                });
+                            });
+                    }
+                    ui.add_space(8.);
+                    divider(ui);
                 }
                 let Some(data) = data else {
                     if !self.context_failed {
@@ -332,6 +463,17 @@ impl App {
                 }
                 ui.add_space(16.);
             });
+        if let Some(tokens) = ask_window {
+            self.context_window_confirm = Some(tokens);
+        }
+        if cancel_window {
+            self.context_window_confirm = None;
+        }
+        if let Some(tokens) = set_window {
+            self.context_window_confirm = None;
+            self.send(Cmd::SetContextWindow(tokens));
+            self.play_sfx(crate::sound::Sfx::Toggle);
+        }
     }
 }
 

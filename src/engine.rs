@@ -20,6 +20,21 @@ pub struct Engine {
     child: Option<Child>,
 }
 
+impl Engine {
+    /// Process id of the engine child we spawned (None for attached engines).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(|c| c.id())
+    }
+
+    /// True when the owned engine process has already exited.
+    pub fn has_exited(&mut self) -> bool {
+        match self.child.as_mut() {
+            Some(c) => matches!(c.try_wait(), Ok(Some(_))),
+            None => false,
+        }
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         if self.owned {

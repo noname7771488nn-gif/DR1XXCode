@@ -118,6 +118,16 @@ impl Workspace {
     /// Persist the draft map plus the currently active composer draft under
     /// `active_key` ("" for the launch screen). Large attachments beyond the
     /// budget are skipped so autosave stays fast; text is always saved.
+    /// Forget every chat-scoped preference: pinned chats and all drafts.
+    pub(super) fn clear_all_chats(&mut self) {
+        self.drafts.clear();
+        self.pins.clear();
+        self.save();
+        let dir = app_data_dir();
+        let _ = std::fs::remove_file(dir.join("drafts.json"));
+        let _ = std::fs::remove_file(dir.join("drafts.json.tmp"));
+    }
+
     pub(super) fn save_drafts(&self, active_key: &str, active: Option<Draft>) {
         let mut map = self.drafts.clone();
         map.remove(active_key);
