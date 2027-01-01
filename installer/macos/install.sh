@@ -18,7 +18,7 @@
 set -euo pipefail
 
 APP_NAME="DR1XXCode"
-VERSION="1.0.1"
+VERSION="1.0.2"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 SILENT=0
@@ -341,7 +341,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleName</key><string>DR1XXCode</string>
   <key>CFBundleDisplayName</key><string>DR1XXCode</string>
   <key>CFBundleIdentifier</key><string>com.dr1xxcode.desktop</string>
-  <key>CFBundleVersion</key><string>1.0.1</string>
+  <key>CFBundleVersion</key><string>1.0.2</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleExecutable</key><string>DR1XXCode</string>
   <key>CFBundlePackageType</key><string>APPL</string>

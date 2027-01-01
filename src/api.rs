@@ -97,6 +97,17 @@ impl Api {
         self.request(Method::POST, path, Some(body), None).map(|(_, v)| v)
     }
 
+    /// Polling GET with a short timeout: a busy engine must never stall the
+    /// desktop worker for minutes.
+    fn get_t(&self, path: &str, timeout: Duration) -> Result<Value, String> {
+        self.request(Method::GET, path, None, Some(timeout)).map(|(_, v)| v)
+    }
+
+    fn post_t(&self, path: &str, body: Value, timeout: Duration) -> Result<Value, String> {
+        self.request(Method::POST, path, Some(body), Some(timeout))
+            .map(|(_, v)| v)
+    }
+
     pub fn ping(&self) -> bool {
         matches!(
             self.request(
@@ -114,7 +125,7 @@ impl Api {
     }
 
     pub fn sessions(&self) -> Result<Vec<Value>, String> {
-        let v = self.get("/api/session?order=desc&limit=100")?;
+        let v = self.get_t("/api/session?order=desc&limit=100", Duration::from_secs(6))?;
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 
@@ -130,15 +141,15 @@ impl Api {
     }
 
     pub fn session(&self, id: &str) -> Result<Value, String> {
-        let v = self.get(&format!("/api/session/{}", enc(id)))?;
+        let v = self.get_t(&format!("/api/session/{}", enc(id)), Duration::from_secs(6))?;
         Ok(v.get("data").cloned().unwrap_or(v))
     }
 
     pub fn messages(&self, id: &str) -> Result<Vec<Value>, String> {
-        let v = self.get(&format!(
-            "/api/session/{}/message?order=asc&limit=200",
-            enc(id)
-        ))?;
+        let v = self.get_t(
+            &format!("/api/session/{}/message?order=asc&limit=200", enc(id)),
+            Duration::from_secs(8),
+        )?;
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 
@@ -146,11 +157,14 @@ impl Api {
     pub fn recent_messages(&self, id: &str, limit: usize) -> Result<Vec<Value>, String> {
         // The engine rejects message limits above 200.
         let limit = limit.clamp(1, 200);
-        let v = self.get(&format!(
-            "/api/session/{}/message?order=desc&limit={}",
-            enc(id),
-            limit
-        ))?;
+        let v = self.get_t(
+            &format!(
+                "/api/session/{}/message?order=desc&limit={}",
+                enc(id),
+                limit
+            ),
+            Duration::from_secs(8),
+        )?;
         let mut list = v
             .get("data")
             .and_then(|d| d.as_array())
@@ -162,12 +176,15 @@ impl Api {
 
     /// Active context messages (everything after the last compaction).
     pub fn context(&self, id: &str) -> Result<Vec<Value>, String> {
-        let v = self.get(&format!("/api/session/{}/context", enc(id)))?;
+        let v = self.get_t(
+            &format!("/api/session/{}/context", enc(id)),
+            Duration::from_secs(10),
+        )?;
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 
     pub fn create_session(&self, body: Value) -> Result<Value, String> {
-        let v = self.post("/api/session", body)?;
+        let v = self.post_t("/api/session", body, Duration::from_secs(15))?;
         Ok(v.get("data").cloned().unwrap_or(v))
     }
 
@@ -186,7 +203,11 @@ impl Api {
         if !files.is_empty() {
             body["files"] = Value::Array(files.to_vec());
         }
-        let _ = self.post(&format!("/api/session/{}/prompt", enc(session_id)), body)?;
+        let _ = self.post_t(
+            &format!("/api/session/{}/prompt", enc(session_id)),
+            body,
+            Duration::from_secs(30),
+        )?;
         Ok(())
     }
 
@@ -212,16 +233,21 @@ impl Api {
             "delivery": "steer",
             "resume": true
         });
-        match self.post(&format!("/api/session/{}/synthetic", enc(session_id)), body) {
+        match self.post_t(
+            &format!("/api/session/{}/synthetic", enc(session_id)),
+            body,
+            Duration::from_secs(20),
+        ) {
             Ok(_) => Ok(()),
             Err(_) => self.prompt(session_id, "continue"),
         }
     }
 
     pub fn interrupt(&self, session_id: &str) -> Result<(), String> {
-        let _ = self.post(
+        let _ = self.post_t(
             &format!("/api/session/{}/interrupt", enc(session_id)),
             json!({}),
+            Duration::from_secs(5),
         )?;
         Ok(())
     }
@@ -231,23 +257,37 @@ impl Api {
             Method::DELETE,
             &format!("/api/session/{}", enc(session_id)),
             None,
+            Some(Duration::from_secs(12)),
+        )
+        .map(|_| ())
+    }
+
+    /// Delete a session with a long timeout (used when replacing an older copy
+    /// of a large chat during `import-chat.json` processing).
+    pub fn delete_session_for_import(&self, session_id: &str) -> Result<(), String> {
+        self.request(
+            Method::DELETE,
+            &format!("/api/session/{}", enc(session_id)),
             None,
+            Some(Duration::from_secs(180)),
         )
         .map(|_| ())
     }
 
     pub fn set_model(&self, session_id: &str, model: &Value) -> Result<(), String> {
-        let _ = self.post(
+        let _ = self.post_t(
             &format!("/api/session/{}/model", enc(session_id)),
             json!({ "model": model }),
+            Duration::from_secs(12),
         )?;
         Ok(())
     }
 
     pub fn set_agent(&self, session_id: &str, agent: &str) -> Result<(), String> {
-        let _ = self.post(
+        let _ = self.post_t(
             &format!("/api/session/{}/agent", enc(session_id)),
             json!({ "agent": agent }),
+            Duration::from_secs(12),
         )?;
         Ok(())
     }
@@ -257,29 +297,29 @@ impl Api {
             Method::PATCH,
             &format!("/api/session/{}", enc(session_id)),
             Some(body),
-            None,
+            Some(Duration::from_secs(12)),
         )
         .map(|(_, v)| v)
     }
 
     pub fn models(&self) -> Result<Vec<Value>, String> {
-        let v = self.get("/api/model")?;
+        let v = self.get_t("/api/model", Duration::from_secs(10))?;
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 
     /// Provider catalog: `[ { id, name, ... } ]`.
     pub fn providers(&self) -> Result<Vec<Value>, String> {
-        let v = self.get("/api/provider")?;
+        let v = self.get_t("/api/provider", Duration::from_secs(8))?;
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 
     pub fn agents(&self) -> Result<Vec<Value>, String> {
-        let v = self.get("/api/agent")?;
+        let v = self.get_t("/api/agent", Duration::from_secs(8))?;
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 
     pub fn permission_requests(&self) -> Result<Vec<Value>, String> {
-        let v = self.get("/api/permission/request")?;
+        let v = self.get_t("/api/permission/request", Duration::from_secs(8))?;
         Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 
@@ -289,23 +329,24 @@ impl Api {
         request_id: &str,
         decision: &str,
     ) -> Result<(), String> {
-        let _ = self.post(
+        let _ = self.post_t(
             &format!(
                 "/api/session/{}/permission/{}/reply",
                 enc(session_id),
                 enc(request_id)
             ),
             json!({ "decision": decision }),
+            Duration::from_secs(10),
         )?;
         Ok(())
     }
 
     pub fn egress_get(&self) -> Result<Value, String> {
-        self.get("/_olliecode/egress")
+        self.get_t("/_olliecode/egress", Duration::from_secs(4))
     }
 
     pub fn egress_config(&self, patch: Value) -> Result<Value, String> {
-        let v = self.post("/_olliecode/egress/config", patch)?;
+        let v = self.post_t("/_olliecode/egress/config", patch, Duration::from_secs(20))?;
         if v.get("ok").and_then(|b| b.as_bool()) == Some(false) {
             return Err(v
                 .get("error")
@@ -317,12 +358,12 @@ impl Api {
     }
 
     pub fn limits(&self) -> Result<Value, String> {
-        self.get("/api/experimental/usage/limits")
+        self.get_t("/api/experimental/usage/limits", Duration::from_secs(8))
     }
 
     /// Auto JB state of the engine (`/_olliecode/abliterated`).
     pub fn auto_jb_status(&self) -> Result<Value, String> {
-        self.get("/_olliecode/abliterated")
+        self.get_t("/_olliecode/abliterated", Duration::from_secs(6))
     }
 
     /// Enable or disable Auto JB. The engine reads `?enabled=1|0` and stores
@@ -339,13 +380,13 @@ impl Api {
 
     /// Bundled / custom Auto JB instruction set and its size limit.
     pub fn auto_jb_content(&self) -> Result<Value, String> {
-        self.get("/_olliecode/abliterated/content")
+        self.get_t("/_olliecode/abliterated/content", Duration::from_secs(8))
     }
 
     /// Save a custom instruction set (`{ "content": "..." }`) or reset it to
     /// the bundled sheet (`{ "reset": true }`).
     pub fn auto_jb_save_content(&self, body: Value) -> Result<Value, String> {
-        self.post("/_olliecode/abliterated/content", body)
+        self.post_t("/_olliecode/abliterated/content", body, Duration::from_secs(15))
             .map_err(|e| strip_http_prefix(e))
     }
 
@@ -358,6 +399,89 @@ impl Api {
             Some(Duration::from_secs(240)),
         )
         .map(|(_, v)| v)
+    }
+
+    /// Import a session transcript prepared in the `session.import` request
+    /// shape (`{ info, messages, location }`). Used for pending chat transfers.
+    pub fn import_session_file(&self, path: &std::path::Path) -> Result<Value, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("не удалось прочитать файл импорта: {e}"))?;
+        let url = format!("{}{}", self.base, "/api/experimental/session/import");
+        let req = self
+            .client
+            .post(url)
+            .header(AUTHORIZATION, &self.auth)
+            .header(ACCEPT, "application/json")
+            .header(CONTENT_TYPE, "application/json")
+            .timeout(Duration::from_secs(900))
+            .body(bytes);
+        match req.send() {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let raw = resp.text().unwrap_or_default();
+                let val: Value = if raw.trim().is_empty() {
+                    Value::Null
+                } else {
+                    serde_json::from_str(&raw).unwrap_or_else(|_| Value::String(raw.clone()))
+                };
+                if (200..300).contains(&status) {
+                    Ok(val)
+                } else {
+                    Err(error_text(status, &val, &raw))
+                }
+            }
+            Err(e) => Err(format!("нет ответа от движка: {e}")),
+        }
+    }
+
+    fn mcp_url(&self, name: &str, dir: &str) -> String {
+        format!(
+            "/api/experimental/mcp/{}?location%5Bdirectory%5D={}",
+            enc(name),
+            enc(dir)
+        )
+    }
+
+    /// Register a local stdio MCP server at runtime (does not touch opencode.json).
+    pub fn mcp_register_local(
+        &self,
+        name: &str,
+        dir: &str,
+        command: &[String],
+        environment: Option<Value>,
+    ) -> Result<(), String> {
+        let mut cfg = json!({
+            "type": "local",
+            "command": command,
+            "codemode": false,
+            "timeout": { "startup": 20000, "catalog": 20000, "execution": 180000 }
+        });
+        if let Some(env) = environment {
+            cfg["environment"] = env;
+        }
+        self.request(
+            Method::PUT,
+            &self.mcp_url(name, dir),
+            Some(json!({ "config": cfg })),
+            Some(Duration::from_secs(15)),
+        )
+        .map(|_| ())
+    }
+
+    pub fn mcp_unregister(&self, name: &str, dir: &str) -> Result<(), String> {
+        self.request(
+            Method::DELETE,
+            &self.mcp_url(name, dir),
+            None,
+            Some(Duration::from_secs(10)),
+        )
+        .map(|_| ())
+    }
+
+    /// MCP server statuses for a project directory.
+    pub fn mcp_list(&self, dir: &str) -> Result<Vec<Value>, String> {
+        let path = format!("/api/mcp?location%5Bdirectory%5D={}", enc(dir));
+        let v = self.get_t(&path, Duration::from_secs(8))?;
+        Ok(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default())
     }
 }
 

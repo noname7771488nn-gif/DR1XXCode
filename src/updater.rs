@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Current application version (must match assets/DR1XXCode.rc, installer and Cargo.toml).
-pub const APP_VERSION: &str = "1.0.1";
+pub const APP_VERSION: &str = "1.0.2";
 pub const GITHUB_REPO: &str = "noname7771488nn-gif/DR1XXCode";
 pub const REPO_PAGE: &str = "https://github.com/noname7771488nn-gif/DR1XXCode";
 pub const RELEASES_PAGE: &str = "https://github.com/noname7771488nn-gif/DR1XXCode/releases";

@@ -27,6 +27,45 @@ impl PastedFile {
     }
 }
 
+/// Decode the base64 payload of a `data:<mime>;base64,...` URL.
+pub fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
+    let (_, b64) = url.split_once("base64,")?;
+    base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok()
+}
+
+/// MIME type embedded into a data URL (`image/png` for `data:image/png;base64,...`).
+pub fn data_url_mime(url: &str) -> String {
+    url.strip_prefix("data:")
+        .and_then(|rest| rest.split(';').next())
+        .filter(|m| !m.is_empty())
+        .unwrap_or("application/octet-stream")
+        .to_string()
+}
+
+/// Rebuild a composer attachment from a stored prompt file (`{ uri, name }`)
+/// or a persisted draft attachment. Images get a decoded preview again.
+pub fn from_data_url(name: String, data_url: String) -> PastedFile {
+    let mime = data_url_mime(&data_url);
+    let bytes = data_url_bytes(&data_url);
+    let size_bytes = bytes.as_ref().map(|b| b.len()).unwrap_or(0);
+    let preview_rgba = if mime == "image/png" || mime == "image/jpeg" {
+        bytes.as_ref().and_then(|b| image::load_from_memory(b).ok()).map(|im| {
+            let rgba = im.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            (w, h, rgba.into_raw())
+        })
+    } else {
+        None
+    };
+    PastedFile {
+        name,
+        mime,
+        data_url,
+        preview_rgba,
+        size_bytes,
+    }
+}
+
 /// Convert an image pasted from the system clipboard (`egui::Event::PasteImage`,
 /// emitted by egui-winit when the clipboard holds an image instead of text)
 /// into a PNG data URL attachment.

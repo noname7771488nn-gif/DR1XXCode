@@ -13,6 +13,7 @@
 mod api;
 mod app;
 mod context;
+mod desktop;
 mod engine;
 mod paste;
 mod provider;
@@ -27,6 +28,13 @@ mod worker;
 use eframe::egui;
 
 fn main() -> eframe::Result<()> {
+    // Headless stdio MCP server for desktop control: the engine spawns
+    // `DR1XXCode.exe --desktop-mcp` and talks JSON-RPC over stdin/stdout.
+    // Must be handled before any GUI / eframe initialization.
+    if std::env::args().skip(1).any(|a| a == "--desktop-mcp") {
+        desktop::run_mcp_server();
+        return Ok(());
+    }
     // Test hook: lets a second, isolated instance run side by side (own
     // window title, own data dir) without touching the user's running app.
     let title = std::env::var("DR1XXCODE_WINDOW_TITLE").unwrap_or_else(|_| "DR1XXCode".to_string());

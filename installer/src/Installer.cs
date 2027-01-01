@@ -35,16 +35,16 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("DR1XXCode")]
 [assembly: AssemblyCompany("DR1XXCode")]
 [assembly: AssemblyDescription("DR1XXCode installer")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
-[assembly: AssemblyInformationalVersion("1.0.1")]
+[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyFileVersion("1.0.2.0")]
+[assembly: AssemblyInformationalVersion("1.0.2")]
 
 namespace DR1XXCodeSetup
 {
     internal static class Core
     {
         public const string Product = "DR1XXCode";
-        public const string Version = "1.0.1";
+        public const string Version = "1.0.2";
         public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\DR1XXCode";
         public const string AppKey = @"Software\DR1XXCode";
         public const string PayloadResource = "payload.zip";

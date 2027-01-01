@@ -1,13 +1,32 @@
 use super::*;
 use egui::{pos2, vec2};
 
-pub(super) fn activity(ui: &mut egui::Ui, width: f32, tools: &[ToolView], open: bool) -> bool {
+pub(super) fn activity(
+    ui: &mut egui::Ui,
+    width: f32,
+    tools: &[ToolView],
+    open: bool,
+    live: bool,
+    now_ms: f64,
+) -> bool {
     let (parts, errors) = tools_summary_parts(tools);
+    // Running tools of the live turn count up to `now_ms`; finished tools use
+    // their real completed-created span. Cap at 24h (long autonomous runs).
     let ms: f64 = tools
         .iter()
         .map(|t| {
-            if t.created > 0. && t.completed > t.created {
-                t.completed - t.created
+            if t.created <= 0. {
+                return 0.;
+            }
+            let end = if t.completed > t.created {
+                t.completed
+            } else if live && matches!(t.status.as_str(), "running" | "pending") {
+                now_ms
+            } else {
+                0.
+            };
+            if end > t.created && end - t.created < 86_400_000. {
+                end - t.created
             } else {
                 0.
             }

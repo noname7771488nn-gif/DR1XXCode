@@ -15,9 +15,9 @@ use crate::warp_ops::{
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -295,6 +295,11 @@ pub enum Cmd {
         url: String,
         version: String,
     },
+    /// Enable or disable desktop control (persisted to desktop-control.json)
+    /// and register / unregister the local `--desktop-mcp` server in the engine.
+    DesktopSetEnabled(bool),
+    /// Force re-registering the desktop MCP server for the current directory.
+    DesktopSync,
     Shutdown,
 }
 
@@ -405,6 +410,23 @@ pub enum Evt {
     },
     /// Download progress of the update installer (0..=100).
     UpdateProgress(u8),
+    /// Result of an urgent stop request (sent from the dedicated stop thread).
+    StopResult {
+        ok: bool,
+        message: String,
+    },
+    /// Desktop control MCP registration state changed.
+    Desktop {
+        enabled: bool,
+        registered: bool,
+        text: String,
+    },
+    /// Pending chat import finished.
+    ImportDone {
+        ok: bool,
+        sid: Option<String>,
+        message: String,
+    },
     /// The installer was launched; the app should close now.
     UpdateReady {
         version: String,
@@ -412,23 +434,128 @@ pub enum Evt {
     UpdateError(String),
 }
 
+/// State shared between the worker and the urgent-stop thread.
+#[derive(Default)]
+pub struct SharedCtl {
+    pub api: Mutex<Option<Api>>,
+    pub sid: Mutex<Option<String>>,
+}
+
 pub struct Backend {
     pub tx: Sender<Cmd>,
     pub rx: Receiver<Evt>,
     /// Signalled by the worker after a clean shutdown (tunnels stopped, route restored).
     pub done: Receiver<()>,
+    /// Urgent stop requests handled outside the worker command queue.
+    pub stop: Sender<()>,
+    /// True while a `Cmd::Refresh` is in flight (UI backpressure gate).
+    pub refresh_busy: Arc<AtomicBool>,
+    /// True while a `Cmd::RefreshWarp` is in flight (UI backpressure gate).
+    pub warp_busy: Arc<AtomicBool>,
 }
 
 pub fn start() -> Backend {
     let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
     let (evt_tx, evt_rx) = mpsc::channel::<Evt>();
     let (done_tx, done_rx) = mpsc::channel::<()>();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    let refresh_busy = Arc::new(AtomicBool::new(false));
+    let warp_busy = Arc::new(AtomicBool::new(false));
+    let ctl = Arc::new(SharedCtl::default());
+
+    // Immediate stop path: interrupts the active session on its own thread with
+    // a short timeout, so a busy or hung worker can never delay pressing Stop.
+    {
+        let ctl = ctl.clone();
+        let evt_tx = evt_tx.clone();
+        thread::spawn(move || {
+            while stop_rx.recv().is_ok() {
+                let ctl = ctl.clone();
+                let evt_tx = evt_tx.clone();
+                thread::spawn(move || {
+                    let api = ctl.api.lock().ok().and_then(|g| g.clone());
+                    let sid = ctl.sid.lock().ok().and_then(|g| g.clone());
+                    let res = match (api, sid) {
+                        (Some(api), Some(sid)) => api.interrupt(&sid),
+                        _ => Err("движок или чат ещё не готовы".to_string()),
+                    };
+                    let evt = match res {
+                        Ok(_) => Evt::StopResult {
+                            ok: true,
+                            message: String::new(),
+                        },
+                        Err(e) => Evt::StopResult {
+                            ok: false,
+                            message: e,
+                        },
+                    };
+                    let _ = evt_tx.send(evt);
+                });
+            }
+        });
+    }
+
     let cmd_tx_worker = cmd_tx.clone();
+    let ctl_w = ctl.clone();
+    let rb = refresh_busy.clone();
+    let wb = warp_busy.clone();
     thread::spawn(move || {
-        let mut worker = Worker::new(evt_tx, cmd_tx_worker);
+        let mut worker = Worker::new(evt_tx, cmd_tx_worker, ctl_w, rb, wb);
         worker.init();
-        while let Ok(cmd) = cmd_rx.recv() {
-            if !worker.handle(cmd) {
+        while let Ok(first) = cmd_rx.recv() {
+            // Commands that queued up while the previous one was blocked are
+            // coalesced: any number of Refresh/RefreshWarp ticks collapse into
+            // one, and Shutdown jumps to the front of the batch.
+            let mut batch = vec![first];
+            while let Ok(c) = cmd_rx.try_recv() {
+                batch.push(c);
+                if batch.len() >= 256 {
+                    break;
+                }
+            }
+            let mut urgent = Vec::new();
+            let mut want_refresh = false;
+            let mut want_warp = false;
+            let mut shutdown = false;
+            for c in batch {
+                match c {
+                    Cmd::Refresh => want_refresh = true,
+                    Cmd::RefreshWarp => want_warp = true,
+                    Cmd::Shutdown => {
+                        shutdown = true;
+                        urgent.push(Cmd::Shutdown);
+                    }
+                    other => urgent.push(other),
+                }
+            }
+            let mut stop = false;
+            if shutdown {
+                // Handle Shutdown before anything else in the batch.
+                if let Some(pos) = urgent
+                    .iter()
+                    .position(|c| matches!(c, Cmd::Shutdown))
+                {
+                    let sd = urgent.remove(pos);
+                    if !worker.handle(sd) {
+                        stop = true;
+                    }
+                }
+            }
+            if !stop {
+                for c in urgent {
+                    if !worker.handle(c) {
+                        stop = true;
+                        break;
+                    }
+                }
+            }
+            if !stop && want_refresh && !worker.handle(Cmd::Refresh) {
+                stop = true;
+            }
+            if !stop && want_warp && !worker.handle(Cmd::RefreshWarp) {
+                stop = true;
+            }
+            if stop {
                 break;
             }
         }
@@ -438,12 +565,20 @@ pub fn start() -> Backend {
         tx: cmd_tx,
         rx: evt_rx,
         done: done_rx,
+        stop: stop_tx,
+        refresh_busy,
+        warp_busy,
     }
 }
 
 struct Worker {
     tx: Sender<Evt>,
     cmd_tx: Sender<Cmd>,
+    ctl: Arc<SharedCtl>,
+    refresh_busy: Arc<AtomicBool>,
+    warp_busy: Arc<AtomicBool>,
+    last_sessions_poll: Option<Instant>,
+    last_err_toast: Option<(String, Instant)>,
     engine: Option<Engine>,
     api: Option<Api>,
     engine_last_err: Option<String>,
@@ -486,14 +621,34 @@ struct Worker {
     last_drama_probe: Option<Instant>,
     egress_sig: String,
     auto_jb_synced: bool,
+    /// Desktop control: last read enabled flag, directories registered in the
+    /// engine, last successfully applied state and last emitted UI status.
+    desktop_enabled: bool,
+    desktop_dirs: Vec<String>,
+    desktop_state: Option<(bool, String)>,
+    desktop_last_try: Option<Instant>,
+    desktop_last_emit: Option<(bool, bool, String)>,
+    /// Pending `import-chat.json` import was started this run.
+    import_started: bool,
 }
 
 impl Worker {
-    fn new(tx: Sender<Evt>, cmd_tx: Sender<Cmd>) -> Self {
+    fn new(
+        tx: Sender<Evt>,
+        cmd_tx: Sender<Cmd>,
+        ctl: Arc<SharedCtl>,
+        refresh_busy: Arc<AtomicBool>,
+        warp_busy: Arc<AtomicBool>,
+    ) -> Self {
         let prefs = vpn::load_shield_prefs();
         Self {
             tx,
             cmd_tx,
+            ctl,
+            refresh_busy,
+            warp_busy,
+            last_sessions_poll: None,
+            last_err_toast: None,
             engine: None,
             api: None,
             engine_last_err: None,
@@ -535,6 +690,12 @@ impl Worker {
             last_drama_probe: None,
             egress_sig: String::new(),
             auto_jb_synced: false,
+            desktop_enabled: crate::desktop::is_enabled(),
+            desktop_dirs: Vec::new(),
+            desktop_state: None,
+            desktop_last_try: None,
+            desktop_last_emit: None,
+            import_started: false,
         }
     }
 
@@ -567,6 +728,173 @@ impl Worker {
 
     fn emit(&self, evt: Evt) {
         let _ = self.tx.send(evt);
+    }
+
+    /// Register the desktop-control MCP server for one project directory in
+    /// the running engine (runtime-only; opencode.json is never modified).
+    fn register_desktop_dir(&mut self, api: &Api, dir: &str) -> Result<(), String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("не удалось определить путь DR1XXCode.exe: {e}"))?
+            .display()
+            .to_string();
+        let data_dir = crate::desktop::data_dir().display().to_string();
+        api.mcp_register_local(
+            crate::desktop::SERVER_NAME,
+            dir,
+            &[exe, "--desktop-mcp".to_string()],
+            Some(json!({ "DR1XXCODE_DATA_DIR": data_dir })),
+        )?;
+        if !self.desktop_dirs.iter().any(|d| d == dir) {
+            self.desktop_dirs.push(dir.to_string());
+        }
+        Ok(())
+    }
+
+    fn emit_desktop(&mut self, registered: bool, text: String) {
+        let enabled = self.desktop_enabled;
+        let sig = (enabled, registered, text.clone());
+        if self.desktop_last_emit.as_ref() != Some(&sig) {
+            self.desktop_last_emit = Some(sig);
+            self.emit(Evt::Desktop {
+                enabled,
+                registered,
+                text,
+            });
+        }
+    }
+
+    /// Keep the engine's runtime MCP registration in sync with the
+    /// desktop-control setting and the current project directory.
+    fn sync_desktop(&mut self, force: bool) {
+        self.desktop_enabled = crate::desktop::is_enabled();
+        let Some(api) = self.api.clone() else { return };
+        let dir = self.cur_directory.clone().unwrap_or_else(default_dir);
+        let desired = (self.desktop_enabled, dir.clone());
+        if self.desktop_state.as_ref() == Some(&desired) {
+            return;
+        }
+        if !force {
+            if let Some(t) = self.desktop_last_try {
+                if t.elapsed() < Duration::from_secs(5) {
+                    return;
+                }
+            }
+        }
+        self.desktop_last_try = Some(Instant::now());
+        if !self.desktop_enabled {
+            for d in std::mem::take(&mut self.desktop_dirs) {
+                let _ = api.mcp_unregister(crate::desktop::SERVER_NAME, &d);
+            }
+            self.desktop_state = Some(desired);
+            self.emit_desktop(false, "выключен".to_string());
+            return;
+        }
+        match self.register_desktop_dir(&api, &dir) {
+            Ok(()) => {
+                let stale: Vec<String> = self
+                    .desktop_dirs
+                    .iter()
+                    .filter(|d| d.as_str() != dir.as_str())
+                    .cloned()
+                    .collect();
+                for d in stale {
+                    let _ = api.mcp_unregister(crate::desktop::SERVER_NAME, &d);
+                    self.desktop_dirs.retain(|x| x != &d);
+                }
+                self.desktop_state = Some((true, dir.clone()));
+                self.emit_desktop(true, format!("подключён для папки {dir}"));
+            }
+            Err(e) => self.emit_desktop(false, format!("ошибка подключения: {e}")),
+        }
+    }
+
+    /// Import `app_data_dir()/import-chat.json` once per run, in the
+    /// background, as soon as the engine is connected.
+    fn kick_import(&mut self) {
+        if self.import_started {
+            return;
+        }
+        let Some(api) = self.api.clone() else { return };
+        let path = crate::desktop::data_dir().join("import-chat.json");
+        if !path.is_file() {
+            return;
+        }
+        self.import_started = true;
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let mut result = api.import_session_file(&path);
+            if let Err(e) = &result {
+                // The engine may already hold an older copy of the same chat
+                // (same session id). Replace it with the fresh transcript.
+                if e.contains("already exists") {
+                    match import_file_session_id(&path) {
+                        Some(existing) => match api.delete_session_for_import(&existing) {
+                            Ok(()) => result = api.import_session_file(&path),
+                            Err(de) => {
+                                result = Err(format!(
+                                    "{e}; не удалось удалить старую копию чата: {de}"
+                                ));
+                            }
+                        },
+                        None => {}
+                    }
+                }
+            }
+            let evt = match result {
+                Ok(v) => {
+                    let sid = v
+                        .pointer("/data/id")
+                        .or_else(|| v.get("id"))
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string());
+                    let done = path.with_extension("json.imported");
+                    let _ = std::fs::remove_file(&done);
+                    let _ = std::fs::rename(&path, &done);
+                    let message = match &sid {
+                        Some(s) => format!("Чат перенесён: {s}"),
+                        None => "Чат перенесён".to_string(),
+                    };
+                    Evt::ImportDone {
+                        ok: true,
+                        sid,
+                        message,
+                    }
+                }
+                Err(e) => {
+                    let failed = path.with_extension("json.failed");
+                    let _ = std::fs::remove_file(&failed);
+                    let _ = std::fs::rename(&path, &failed);
+                    Evt::ImportDone {
+                        ok: false,
+                        sid: None,
+                        message: e,
+                    }
+                }
+            };
+            let _ = tx.send(evt);
+        });
+    }
+
+    fn set_current(&mut self, sid: Option<String>) {
+        if let Ok(mut g) = self.ctl.sid.lock() {
+            *g = sid.clone();
+        }
+        self.current_sid = sid;
+    }
+
+    /// Toast at most once per 15 s for the same transient polling error.
+    fn toast_throttled(&mut self, msg: String) {
+        let now = Instant::now();
+        let show = match &self.last_err_toast {
+            Some((prev, at)) => prev != &msg || at.elapsed() >= Duration::from_secs(15),
+            None => true,
+        };
+        if show {
+            self.last_err_toast = Some((msg.clone(), now));
+            self.emit(Evt::Toast(msg));
+        } else {
+            self.last_err_toast = Some((msg, now));
+        }
     }
 
     /// Fetch all-time token stats on a helper thread so a slow aggregate query
@@ -605,9 +933,18 @@ impl Worker {
                     format!("Движок DR1XXCode: {}", e.base)
                 };
                 self.api = Some(e.api.clone());
+                if let Ok(mut g) = self.ctl.api.lock() {
+                    *g = Some(e.api.clone());
+                }
                 self.engine = Some(e);
                 self.engine_last_err = None;
                 self.emit(Evt::EngineStatus { ok: true, text });
+                // Runtime MCP registrations do not survive an engine restart.
+                self.desktop_state = None;
+                self.desktop_dirs.clear();
+                self.desktop_last_try = None;
+                self.sync_desktop(true);
+                self.kick_import();
             }
             Err(e) => {
                 if self.engine_last_err.as_deref() != Some(e.as_str()) {
@@ -799,22 +1136,22 @@ impl Worker {
             }
             Err(e) => {
                 if self.engine_last_err.is_none() {
-                    self.emit(Evt::Toast(format!("Сессии: {e}")));
+                    self.toast_throttled(format!("Сессии: {e}"));
                 }
             }
         }
     }
 
-    fn refresh_current(&mut self) {
-        let Some(api) = self.api.clone() else { return };
-        let Some(sid) = self.current_sid.clone() else { return };
+    fn refresh_current(&mut self) -> bool {
+        let Some(api) = self.api.clone() else { return false };
+        let Some(sid) = self.current_sid.clone() else { return false };
         let session = match api.session(&sid) {
             Ok(s) => s,
             Err(e) => {
                 if !e.starts_with("HTTP 404") {
-                    self.emit(Evt::Toast(format!("Сессия: {e}")));
+                    self.toast_throttled(format!("Сессия: {e}"));
                 }
-                return;
+                return false;
             }
         };
         if let Some(dir) = session.pointer("/location/directory").and_then(|v| v.as_str()) {
@@ -828,8 +1165,8 @@ impl Worker {
         let raw = match api.recent_messages(&sid, 200) {
             Ok(m) => m,
             Err(e) => {
-                self.emit(Evt::Toast(format!("Сообщения: {e}")));
-                return;
+                self.toast_throttled(format!("Сообщения: {e}"));
+                return false;
             }
         };
         let busy = raw
@@ -857,6 +1194,7 @@ impl Worker {
                 self.emit_context(&sid, true);
             }
         }
+        true
     }
 
     fn maybe_auto_rotate(&mut self, raw: &[Value]) {
@@ -1723,6 +2061,23 @@ impl Worker {
     /// Returns false when the worker should stop.
     fn handle(&mut self, cmd: Cmd) -> bool {
         match cmd {
+            Cmd::DesktopSetEnabled(enabled) => {
+                crate::desktop::set_enabled(enabled);
+                self.desktop_state = None;
+                self.desktop_last_try = None;
+                self.desktop_last_emit = None;
+                self.sync_desktop(true);
+                self.emit(Evt::Toast(if enabled {
+                    "Доступ к рабочему столу включён".to_string()
+                } else {
+                    "Доступ к рабочему столу выключен".to_string()
+                }));
+            }
+            Cmd::DesktopSync => {
+                self.desktop_state = None;
+                self.desktop_last_try = None;
+                self.sync_desktop(true);
+            }
             Cmd::Shutdown => {
                 self.old_rt.cancel.store(true, Ordering::SeqCst);
                 self.v2_rt.cancel.store(true, Ordering::SeqCst);
@@ -1796,8 +2151,16 @@ impl Worker {
                         self.last_models_poll = Some(Instant::now());
                         self.load_models();
                     }
-                    self.refresh_sessions(false);
+                    let sessions_due = self
+                        .last_sessions_poll
+                        .map(|t| t.elapsed() >= Duration::from_secs(4))
+                        .unwrap_or(true);
+                    if sessions_due {
+                        self.last_sessions_poll = Some(Instant::now());
+                        self.refresh_sessions(false);
+                    }
                     self.refresh_current();
+                    self.sync_desktop(false);
                     let stale = match self.last_stats {
                         None => true,
                         Some(t) => t.elapsed() >= Duration::from_secs(20),
@@ -1816,13 +2179,14 @@ impl Worker {
                         }
                     }
                 }
-                self.refresh_warp();
+                self.refresh_busy.store(false, Ordering::SeqCst);
             }
             Cmd::RefreshWarp => {
                 self.refresh_warp();
+                self.warp_busy.store(false, Ordering::SeqCst);
             }
             Cmd::SelectSession(sid) => {
-                self.current_sid = Some(sid.clone());
+                self.set_current(Some(sid.clone()));
                 self.cur_msgs_sig.clear();
                 self.cur_busy = false;
                 self.last_context_sig.clear();
@@ -1844,6 +2208,7 @@ impl Worker {
                         }
                     }
                 }
+                self.sync_desktop(false);
                 self.emit(Evt::SessionSelected {
                     created: false,
                     sid: sid.clone(),
@@ -1874,7 +2239,7 @@ impl Worker {
                             self.emit(Evt::Toast("Движок не вернул id новой сессии.".to_string()));
                             return true;
                         }
-                        self.current_sid = Some(sid.clone());
+                        self.set_current(Some(sid.clone()));
                         self.cur_model = Some(model.clone());
                         self.cur_directory = Some(dir.clone());
                         self.cur_msgs_sig.clear();
@@ -1929,7 +2294,7 @@ impl Worker {
                                     self.emit(Evt::Toast("Движок не вернул id сессии.".to_string()));
                                     return true;
                                 }
-                                self.current_sid = Some(new_sid.clone());
+                                self.set_current(Some(new_sid.clone()));
                                 self.cur_model = Some(model.clone());
                                 self.cur_directory = Some(dir.clone());
                                 self.cur_msgs_sig.clear();
@@ -2380,6 +2745,30 @@ fn egress_method_label(method: &str) -> &'static str {
         "tor" => "Tor",
         "auto" => "Auto",
         _ => "Direct",
+    }
+}
+
+/// Read `info.id` from the beginning of a prepared `session.import` body.
+fn import_file_session_id(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; 16 * 1024];
+    let n = f.read(&mut buf).ok()?;
+    buf.truncate(n);
+    let head = String::from_utf8_lossy(&buf);
+    let info = head.find("\"info\"")?;
+    let rest = &head[info..];
+    let id_key = rest.find("\"id\"")?;
+    let after = &rest[id_key + 4..];
+    let colon = after.find(':')?;
+    let after_colon = after[colon + 1..].trim_start();
+    let after_quote = after_colon.strip_prefix('"')?;
+    let end = after_quote.find('"')?;
+    let id = &after_quote[..end];
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
     }
 }
 

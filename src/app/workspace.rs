@@ -19,6 +19,41 @@ pub(super) fn reduced_motion() -> bool {
     false
 }
 
+/// Serializable attachment inside a persisted draft.
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct SavedAttachment {
+    pub name: String,
+    pub mime: String,
+    pub data_url: String,
+    pub size_bytes: usize,
+}
+
+/// Composer draft (text + attachments) for one chat, or the launch screen ("").
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(super) struct Draft {
+    pub text: String,
+    pub files: Vec<SavedAttachment>,
+}
+
+/// Total inline attachment payload kept in `drafts.json` per chat (6 MB).
+const DRAFT_ATTACHMENT_BUDGET: usize = 6_000_000;
+
+fn trim_draft_files(files: Vec<SavedAttachment>) -> Vec<SavedAttachment> {
+    let mut out = Vec::new();
+    let mut total = 0usize;
+    for f in files {
+        let len = f.data_url.len();
+        if total + len > DRAFT_ATTACHMENT_BUDGET {
+            continue;
+        }
+        total += len;
+        out.push(f);
+    }
+    out
+}
+
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct Workspace {
@@ -31,7 +66,7 @@ pub(super) struct Workspace {
     #[serde(skip)]
     pub(super) settings: bool,
     #[serde(skip)]
-    drafts: HashMap<String, (String, Vec<Attachment>)>,
+    drafts: HashMap<String, Draft>,
     #[serde(skip)]
     skill_search: String,
     #[serde(skip)]
@@ -63,6 +98,48 @@ impl Workspace {
         if let Ok(data) = serde_json::to_vec_pretty(self) {
             let _ = std::fs::create_dir_all(&dir);
             let _ = std::fs::write(dir.join("workspace.json"), data);
+        }
+    }
+
+    /// Pop a stored draft by key (used to restore the launch-screen draft).
+    pub(super) fn take_draft(&mut self, key: &str) -> Draft {
+        self.drafts.remove(key).unwrap_or_default()
+    }
+
+    /// Restore persisted composer drafts from `drafts.json` (next to workspace.json).
+    pub(super) fn load_persisted_drafts(&mut self) {
+        if let Ok(raw) = std::fs::read(app_data_dir().join("drafts.json")) {
+            if let Ok(map) = serde_json::from_slice::<HashMap<String, Draft>>(&raw) {
+                self.drafts = map;
+            }
+        }
+    }
+
+    /// Persist the draft map plus the currently active composer draft under
+    /// `active_key` ("" for the launch screen). Large attachments beyond the
+    /// budget are skipped so autosave stays fast; text is always saved.
+    pub(super) fn save_drafts(&self, active_key: &str, active: Option<Draft>) {
+        let mut map = self.drafts.clone();
+        map.remove(active_key);
+        if let Some(mut d) = active {
+            if !d.text.is_empty() || !d.files.is_empty() {
+                d.files = trim_draft_files(d.files);
+                map.insert(active_key.to_string(), d);
+            }
+        }
+        for d in map.values_mut() {
+            if d.files.len() > 0 {
+                d.files = trim_draft_files(std::mem::take(&mut d.files));
+            }
+        }
+        map.retain(|_, d| !d.text.is_empty() || !d.files.is_empty());
+        let dir = app_data_dir();
+        if let Ok(data) = serde_json::to_vec(&map) {
+            let _ = std::fs::create_dir_all(&dir);
+            let tmp = dir.join("drafts.json.tmp");
+            if std::fs::write(&tmp, &data).is_ok() {
+                let _ = std::fs::rename(&tmp, dir.join("drafts.json"));
+            }
         }
     }
 }
@@ -308,16 +385,20 @@ impl App {
             return;
         }
         if !self.input.is_empty() || !self.attachments.is_empty() {
-            self.work.drafts.insert(
-                previous,
-                (
-                    std::mem::take(&mut self.input),
-                    std::mem::take(&mut self.attachments),
-                ),
-            );
+            let files = saved_attachments(&self.attachments);
+            let text = std::mem::take(&mut self.input);
+            self.attachments.clear();
+            self.work.drafts.insert(previous, Draft { text, files });
         }
         let target = if created { "" } else { next };
-        (self.input, self.attachments) = self.work.drafts.remove(target).unwrap_or_default();
+        let draft = self.work.drafts.remove(target).unwrap_or_default();
+        self.input = draft.text;
+        self.attachments = draft
+            .files
+            .iter()
+            .map(|f| self.attachment_from_saved(f))
+            .collect();
+        self.persist_drafts();
     }
 
     pub(super) fn settings(&mut self) {
@@ -387,6 +468,7 @@ impl App {
                     (Icon::Bot, "Агенты", Some(NavPage::Agents)),
                     (Icon::Chart, "Статистика", Some(NavPage::Usage)),
                     (Icon::Library, "Навыки", Some(NavPage::Skills)),
+                    (Icon::Monitor, "Рабочий стол", Some(NavPage::Desktop)),
                 ];
                 for (i, (icon, title, page)) in pages.into_iter().enumerate() {
                     let r = row(56. + i as f32 * 36.);
@@ -448,7 +530,7 @@ impl App {
                 let end = foot - if has_update { 44. } else { 8. };
                 if wide {
                     p.text(
-                        at(20., 264.),
+                        at(20., 300.),
                         Align2::LEFT_CENTER,
                         if self.work.by_project {
                             "Проекты"
@@ -460,7 +542,7 @@ impl App {
                     );
                     if button(
                         ui,
-                        at(w - 60., 264.),
+                        at(w - 60., 300.),
                         Icon::Grid,
                         if self.work.by_project {
                             "Группировать по дате"
@@ -472,17 +554,17 @@ impl App {
                         self.work.by_project = !self.work.by_project;
                         self.work.save();
                     }
-                    if button(ui, at(w - 28., 264.), Icon::Clock, "Все чаты", self.sidebar_open) {
+                    if button(ui, at(w - 28., 300.), Icon::Clock, "Все чаты", self.sidebar_open) {
                         self.sidebar_open = !self.sidebar_open;
-                        self.send(Cmd::Refresh);
+                        self.send_refresh();
                     }
-                    let list = Rect::from_min_max(at(12., 284.), pos2(a.right() - 12., end));
+                    let list = Rect::from_min_max(at(12., 320.), pos2(a.right() - 12., end));
                     ui.scope_builder(egui::UiBuilder::new().max_rect(list), |ui| {
                         ui.set_clip_rect(list);
                         ui.spacing_mut().item_spacing.y = 2.;
                         self.history(ui, list.width());
                     });
-                } else if button(ui, at(28., 264.), Icon::Clock, "Все чаты", false) {
+                } else if button(ui, at(28., 300.), Icon::Clock, "Все чаты", false) {
                     self.sidebar_open = true;
                 }
                 if has_update {
@@ -874,7 +956,13 @@ mod tests {
         let mut w = Workspace::default();
         w.pins.insert("chat".into());
         w.tabs = true;
-        w.drafts.insert("draft".into(), ("private".into(), Vec::new()));
+        w.drafts.insert(
+            "draft".into(),
+            Draft {
+                text: "private".into(),
+                files: Vec::new(),
+            },
+        );
         let text = serde_json::to_string(&w).unwrap();
         assert!(!text.contains("private"));
         let v: Workspace = serde_json::from_str(&text).unwrap();

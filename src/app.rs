@@ -14,7 +14,10 @@ use crate::worker::{Backend, Cmd, Evt, ModelItem, SessionItem, ShieldState, Usag
 use eframe::egui;
 use egui::{Align, Align2, Color32, FontFamily, FontId, Layout, RichText, Sense, Stroke};
 use serde_json::Value;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
@@ -1278,6 +1281,8 @@ struct StarFlight {
 #[derive(Clone, Default)]
 struct Turn {
     key: String,
+    /// Creation time (ms since epoch) of the message that opened this turn.
+    created: f64,
     user: String,
     /// File names attached to the user message (shown as chips in the bubble).
     user_files: Vec<String>,
@@ -1293,6 +1298,79 @@ struct Turn {
 struct Attachment {
     file: crate::paste::PastedFile,
     tex: Option<egui::TextureHandle>,
+}
+
+/// A message waiting for the current turn to finish (client-side queue).
+#[derive(Clone)]
+struct QueueItem {
+    id: u64,
+    /// Chat this message was queued for (`None` = any chat).
+    sid: Option<String>,
+    text: String,
+    /// Engine prompt attachment objects (`{ uri, name, description }`).
+    files: Vec<Value>,
+    names: Vec<String>,
+}
+
+static DRAFT_TEX_SEQ: AtomicUsize = AtomicUsize::new(1);
+
+fn saved_attachment_from_file(f: &crate::paste::PastedFile) -> workspace::SavedAttachment {
+    workspace::SavedAttachment {
+        name: f.name.clone(),
+        mime: f.mime.clone(),
+        data_url: f.data_url.clone(),
+        size_bytes: f.size_bytes,
+    }
+}
+
+fn saved_attachments(atts: &[Attachment]) -> Vec<workspace::SavedAttachment> {
+    atts.iter().map(|a| saved_attachment_from_file(&a.file)).collect()
+}
+
+fn prompt_files_from_attachments(atts: &[Attachment]) -> Vec<Value> {
+    atts.iter()
+        .map(|a| {
+            serde_json::json!({
+                "uri": a.file.data_url,
+                "name": a.file.name,
+                "description": if a.file.is_image() { "Pasted image" } else { "Attached file" },
+            })
+        })
+        .collect()
+}
+
+/// Rebuild a composer attachment (with a small preview texture for images).
+fn attachment_from_parts(
+    ctx: Option<&egui::Context>,
+    name: String,
+    data_url: String,
+) -> Attachment {
+    let file = crate::paste::from_data_url(name, data_url);
+    let tex = file.preview_rgba.as_ref().and_then(|(w, h, rgba)| {
+        let ctx = ctx?;
+        let (tw, th, trgba) = crate::paste::thumbnail_rgba(*w, *h, rgba, 128);
+        if tw == 0 || th == 0 {
+            return None;
+        }
+        let img = egui::ColorImage::from_rgba_unmultiplied([tw as usize, th as usize], &trgba);
+        let seq = DRAFT_TEX_SEQ.fetch_add(1, Ordering::Relaxed);
+        Some(ctx.load_texture(
+            format!("drx_draft_att_{seq}"),
+            img,
+            egui::TextureOptions::LINEAR,
+        ))
+    });
+    Attachment { file, tex }
+}
+
+fn attachment_from_file_value(ctx: Option<&egui::Context>, f: &Value) -> Option<Attachment> {
+    let uri = f.get("uri").and_then(|v| v.as_str())?;
+    let name = f
+        .get("name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("file")
+        .to_string();
+    Some(attachment_from_parts(ctx, name, uri.to_string()))
 }
 
 fn push_error(turn: &mut Turn, err: &Value) {
@@ -1402,8 +1480,13 @@ fn build_turns(messages: &[Value]) -> Vec<Turn> {
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| format!("turn-{mi}"));
+                let created = m
+                    .pointer("/time/created")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
                 turns.push(Turn {
                     key,
+                    created,
                     user: text,
                     user_files: files,
                     ..Default::default()
@@ -1411,8 +1494,13 @@ fn build_turns(messages: &[Value]) -> Vec<Turn> {
             }
             "assistant" => {
                 if turns.is_empty() {
+                    let created = m
+                        .pointer("/time/created")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
                     turns.push(Turn {
                         key: format!("lead-{mi}"),
+                        created,
                         ..Default::default()
                     });
                 }
@@ -1662,11 +1750,24 @@ fn fmt_duration_ms(ms: f64) -> String {
     }
 }
 
-fn reasoning_duration(parts: &[&ReasoningView]) -> String {
+/// Sum reasoning durations. While the current turn is live (`live == true`),
+/// still-running reasoning parts (no `completed` timestamp yet) count up to
+/// `now_ms`, so the timer keeps ticking during long thinking phases.
+fn reasoning_duration(parts: &[&ReasoningView], live: bool, now_ms: f64) -> String {
     let mut ms = 0.0f64;
     for p in parts {
-        if p.created > 0.0 && p.completed > p.created && p.completed - p.created < 3_600_000.0 {
-            ms += p.completed - p.created;
+        if p.created <= 0.0 {
+            continue;
+        }
+        let end = if p.completed > p.created {
+            p.completed
+        } else if live {
+            now_ms
+        } else {
+            0.0
+        };
+        if end > p.created && end - p.created < 86_400_000.0 {
+            ms += end - p.created;
         }
     }
     fmt_duration_ms(ms)
@@ -1731,6 +1832,7 @@ enum Icon {
     Chart,
     Sparkles,
     Palette,
+    Monitor,
 }
 
 fn arc_points(c: egui::Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<egui::Pos2> {
@@ -2175,6 +2277,15 @@ fn paint_icon(p: &egui::Painter, c: egui::Pos2, icon: Icon, color: Color32) {
             }
             p.circle_stroke(egui::pos2(c.x - 1.2, c.y + 2.4), 1.5, Stroke::new(1.2, color));
         }
+        Icon::Monitor => {
+            let r = egui::Rect::from_center_size(c + egui::vec2(0.0, -1.6), egui::vec2(13.0, 9.0));
+            p.rect_stroke(r, 2.0, s, egui::StrokeKind::Inside);
+            p.line_segment([egui::pos2(c.x, c.y + 2.9), egui::pos2(c.x, c.y + 5.4)], s);
+            p.line_segment(
+                [egui::pos2(c.x - 3.4, c.y + 5.6), egui::pos2(c.x + 3.4, c.y + 5.6)],
+                s,
+            );
+        }
     }
 }
 
@@ -2518,7 +2629,7 @@ fn rune_tool_row(ui: &mut egui::Ui, t: &ToolView, key: &str, open: bool) -> bool
 
 /// Collapsible "Думка" entry inside the activity group; when open the thought
 /// text sits under it behind a 1.5px 11%-text guide line.
-fn rune_thought(ui: &mut egui::Ui, part: &ReasoningView, open: bool) -> bool {
+fn rune_thought(ui: &mut egui::Ui, part: &ReasoningView, open: bool, live: bool, now_ms: f64) -> bool {
     let size = 13.5;
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 23.0), Sense::click());
     let hovered = resp.hovered();
@@ -2537,7 +2648,7 @@ fn rune_thought(ui: &mut egui::Ui, part: &ReasoningView, open: bool) -> bool {
     );
     p.rect_filled(ul, 0, mix(bg(), col, 0.45));
     x += lg.size().x;
-    let dur = reasoning_duration(&[part]);
+    let dur = reasoning_duration(&[part], live, now_ms);
     if !dur.is_empty() {
         x += 5.0;
         let mg = p.layout_no_wrap(
@@ -3642,6 +3753,7 @@ enum NavPage {
     Agents,
     Usage,
     Skills,
+    Desktop,
 }
 
 pub struct App {
@@ -3656,11 +3768,34 @@ pub struct App {
     /// Parsed turns for the current session; rebuilt only when messages change.
     turns: Vec<Turn>,
     busy: bool,
+    /// Click time of the last Stop request (urgent interrupt in flight).
+    stopping: Option<Instant>,
+    /// Local timestamp (ms) when the current busy phase was first observed.
+    busy_since_ms: Option<u64>,
     input: String,
     /// Files / pasted images queued for the next prompt.
     attachments: Vec<Attachment>,
     attach_seq: u64,
     paste_seq: u32,
+    /// Messages waiting for the current turn to finish.
+    queue: Vec<QueueItem>,
+    queue_paused: bool,
+    queue_seq: u64,
+    /// A prompt was just dispatched before the worker created its session.
+    pending_dispatch_session: bool,
+    /// Last message id processed for the current chat, and the id that was
+    /// current when the latest prompt was dispatched (guards against a stale
+    /// idle snapshot arriving right after dispatch and flushing the queue).
+    last_msg_id: Option<String>,
+    dispatch_guard_id: Option<String>,
+    /// Test hooks (`DR1XXCODE_TEST_PROMPT` / `DR1XXCODE_TEST_QUEUE`) fired once.
+    test_prompt_sent: bool,
+    test_queue_added: bool,
+    /// Signature of the last persisted composer draft (autosave debounce).
+    drafts_sig: String,
+    last_drafts_save: Instant,
+    /// Shared egui context for restoring draft attachment previews.
+    egui_ctx: Option<egui::Context>,
     /// Screen rect of the composer form on the last frame (star bubble avoids it).
     composer_rect: egui::Rect,
     models: Vec<ModelItem>,
@@ -3883,6 +4018,14 @@ pub struct App {
     egress_json: Value,
     egress_reveal: bool,
     egress_rotating: bool,
+    // ---- Desktop control (local stdio MCP server `--desktop-mcp`)
+    desktop_enabled: bool,
+    desktop_registered: bool,
+    desktop_text: String,
+    /// Confirmation panel is open before turning desktop access on.
+    desktop_confirm: bool,
+    desktop_log: Vec<String>,
+    desktop_log_at: Option<Instant>,
 }
 
 impl App {
@@ -3914,10 +4057,34 @@ impl App {
             _ => None,
         };
         let (model_favorites, model_recent) = load_model_prefs();
+        let mut work = workspace::Workspace::load();
+        work.load_persisted_drafts();
+        let launch_draft = work.take_draft("");
+        let mut restored_input = launch_draft.text.clone();
+        if restored_input.is_empty() {
+            if let Ok(d) = std::env::var("DR1XXCODE_TEST_DRAFT") {
+                if !d.is_empty() {
+                    restored_input = d;
+                }
+            }
+        }
+        if std::env::var_os("DR1XXCODE_TEST_TRACE").is_some() {
+            eprintln!(
+                "[trace] launch draft chars={} files={}",
+                launch_draft.text.chars().count(),
+                launch_draft.files.len()
+            );
+        }
+        let restored_attachments: Vec<Attachment> = launch_draft
+            .files
+            .iter()
+            .map(|f| attachment_from_parts(Some(&cc.egui_ctx), f.name.clone(), f.data_url.clone()))
+            .collect();
         // Visual-check hook: opens a dialog on an isolated launch so screenshots
         // do not depend on synthetic keyboard input.
         let open_about = std::env::var_os("DR1XXCODE_SHOW_ABOUT").is_some();
         let open_shield = std::env::var_os("DR1XXCODE_SHOW_SHIELD").is_some();
+        let open_desktop = std::env::var_os("DR1XXCODE_SHOW_DESKTOP").is_some();
         let shield_adv_hook = std::env::var_os("DR1XXCODE_SHIELD_ADVANCED").is_some();
         let shield_tab_hook = std::env::var("DR1XXCODE_SHIELD_TAB")
             .ok()
@@ -3933,10 +4100,23 @@ impl App {
             current_dir: None,
             turns: Vec::new(),
             busy: false,
-            input: String::new(),
-            attachments: Vec::new(),
+            stopping: None,
+            busy_since_ms: None,
+            input: restored_input,
+            attachments: restored_attachments,
             attach_seq: 0,
             paste_seq: 0,
+            queue: Vec::new(),
+            queue_paused: false,
+            queue_seq: 0,
+            pending_dispatch_session: false,
+            last_msg_id: None,
+            dispatch_guard_id: None,
+            test_prompt_sent: false,
+            test_queue_added: false,
+            drafts_sig: String::new(),
+            last_drafts_save: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
+            egui_ctx: Some(cc.egui_ctx.clone()),
             composer_rect: egui::Rect::NOTHING,
             models: crate::worker::builtin_models(),
             model_idx: 0,
@@ -3965,7 +4145,7 @@ impl App {
             last_warp_refresh: now.checked_sub(Duration::from_secs(10)).unwrap_or(now),
             auto_scroll_pending: false,
             nav_open: true,
-            nav_page: NavPage::Home,
+            nav_page: if open_desktop { NavPage::Desktop } else { NavPage::Home },
             launch_sound_done: false,
             nav_anim: 1.0,
             page_anim: 1.0,
@@ -3992,7 +4172,7 @@ impl App {
             context_raw: false,
             focus_search: false,
             focus_composer: true,
-            work: workspace::Workspace::load(),
+            work,
             mask_ip: true,
             shield_advanced: shield_adv_hook,
             shield_card: 4,
@@ -4120,6 +4300,12 @@ impl App {
             egress_json: Value::Null,
             egress_reveal: false,
             egress_rotating: false,
+            desktop_enabled: crate::desktop::is_enabled(),
+            desktop_registered: false,
+            desktop_text: "ожидание движка…".to_string(),
+            desktop_confirm: false,
+            desktop_log: crate::desktop::read_log(80),
+            desktop_log_at: Some(now),
         }
     }
 
@@ -4141,6 +4327,145 @@ impl App {
 
     fn send(&self, cmd: Cmd) {
         let _ = self.backend.tx.send(cmd);
+    }
+
+    /// Poll the worker only when the previous Refresh already finished
+    /// (backpressure: slow engine calls can never pile up a command backlog).
+    fn send_refresh(&mut self) {
+        if !self.backend.refresh_busy.swap(true, Ordering::SeqCst) {
+            let _ = self.backend.tx.send(Cmd::Refresh);
+        }
+    }
+
+    fn send_refresh_warp(&mut self) {
+        if !self.backend.warp_busy.swap(true, Ordering::SeqCst) {
+            let _ = self.backend.tx.send(Cmd::RefreshWarp);
+        }
+    }
+
+    fn draft_sig(&self) -> String {
+        let mut h = DefaultHasher::new();
+        self.current_sid.hash(&mut h);
+        self.input.hash(&mut h);
+        for a in &self.attachments {
+            a.file.name.hash(&mut h);
+            a.file.data_url.len().hash(&mut h);
+            for b in a.file.data_url.as_bytes().iter().take(96) {
+                b.hash(&mut h);
+            }
+        }
+        format!("{:x}", h.finish())
+    }
+
+    /// Persist all drafts plus the active composer draft to `drafts.json`.
+    fn persist_drafts(&mut self) {
+        let key = self.current_sid.clone().unwrap_or_default();
+        let files = saved_attachments(&self.attachments);
+        let active = if self.input.is_empty() && files.is_empty() {
+            None
+        } else {
+            Some(workspace::Draft {
+                text: self.input.clone(),
+                files,
+            })
+        };
+        self.work.save_drafts(&key, active);
+        self.drafts_sig = self.draft_sig();
+        self.last_drafts_save = Instant::now();
+    }
+
+    fn attachment_from_saved(&self, s: &workspace::SavedAttachment) -> Attachment {
+        attachment_from_parts(self.egui_ctx.as_ref(), s.name.clone(), s.data_url.clone())
+    }
+
+    /// Send a prompt straight to the worker (used by submit and queue flush).
+    fn dispatch_prompt(&mut self, text: String, files: Vec<Value>) {
+        if std::env::var_os("DR1XXCODE_TEST_TRACE").is_some() {
+            eprintln!("[trace] dispatch_prompt sid={:?} text={:?}", self.current_sid, text);
+        }
+        self.work.departure = self.work.orbit.take().map(|rect| (Instant::now(), rect));
+        if self.current_sid.is_none() {
+            self.pending_dispatch_session = true;
+        }
+        self.dispatch_guard_id = self.last_msg_id.clone();
+        self.busy = true;
+        self.busy_since_ms = Some(crate::warp::now_ms());
+        self.auto_scroll_pending = true;
+        self.focus_composer = true;
+        self.play_sfx(crate::sound::Sfx::Send);
+        let model = self.selected_model_value();
+        self.send(Cmd::SendPrompt {
+            sid: self.current_sid.clone(),
+            model,
+            text,
+            files,
+        });
+    }
+
+    /// Send the next queued message for the current chat once idle. Stopping a
+    /// turn pauses the queue; natural completion resumes it automatically.
+    fn flush_queue_if_idle(&mut self) {
+        if self.busy
+            || self.stopping.is_some()
+            || self.queue_paused
+            || self.queue.is_empty()
+            || !self.engine_ok
+        {
+            return;
+        }
+        let idx = self.queue.iter().position(|q| match (&q.sid, &self.current_sid) {
+            (Some(qs), Some(cs)) => qs == cs,
+            (Some(_), None) => false,
+            (None, _) => true,
+        });
+        let Some(i) = idx else { return };
+        let item = self.queue.remove(i);
+        let text = item.text.trim().to_string();
+        if text.is_empty() && item.files.is_empty() {
+            return;
+        }
+        if self.nav_page != NavPage::Home {
+            self.go_page(NavPage::Home);
+        }
+        if std::env::var_os("DR1XXCODE_TEST_TRACE").is_some() {
+            eprintln!("[trace] flush_queue dispatch {:?}", text);
+        }
+        self.dispatch_prompt(text, item.files);
+    }
+
+    /// Pressing Stop uses the dedicated urgent channel: it never waits behind
+    /// the worker's polling commands.
+    fn request_stop(&mut self) {
+        if self.stopping.is_some() {
+            return;
+        }
+        self.stopping = Some(Instant::now());
+        if std::env::var_os("DR1XXCODE_TEST_TRACE").is_some() {
+            eprintln!("[trace] request_stop busy={} sid={:?}", self.busy, self.current_sid);
+        }
+        let _ = self.backend.stop.send(());
+        self.play_sfx(crate::sound::Sfx::Click);
+    }
+
+    fn finish_stop(&mut self, ok: bool, message: String) {
+        let was_stopping = self.stopping.take().is_some();
+        if std::env::var_os("DR1XXCODE_TEST_TRACE").is_some() {
+            eprintln!("[trace] finish_stop ok={ok} was_stopping={was_stopping} msg={message}");
+        }
+        self.busy = false;
+        self.busy_since_ms = None;
+        self.prev_busy = false;
+        self.queue_paused = true;
+        if !ok {
+            if message.is_empty() {
+                self.show_toast("Не удалось остановить".to_string());
+            } else {
+                self.show_toast(format!("Стоп: {message}"));
+            }
+        } else if was_stopping {
+            self.show_toast("Остановлено".to_string());
+        }
+        self.send_refresh();
     }
 
     fn selected_model(&self) -> Option<&ModelItem> {
@@ -4267,7 +4592,7 @@ impl App {
         if self.warp_open {
             // Keep the selected Shield Mode card in sync with the saved mode.
             self.shield_card = shield_card_for_mode(&self.shield.mode);
-            self.send(Cmd::RefreshWarp);
+            self.send_refresh_warp();
         }
     }
 
@@ -4294,9 +4619,30 @@ impl App {
 
     fn drain_events(&mut self) {
         let mut events: Vec<Evt> = Vec::new();
-        while let Ok(evt) = self.backend.rx.try_recv() {
-            events.push(evt);
+        while events.len() < 128 {
+            match self.backend.rx.try_recv() {
+                Ok(evt) => events.push(evt),
+                Err(_) => break,
+            }
         }
+        // Only the newest `Current` snapshot per session matters: rebuilding
+        // turns several times in one frame is wasted work.
+        let mut seen_sids: Vec<String> = Vec::new();
+        let mut keep = vec![true; events.len()];
+        for i in (0..events.len()).rev() {
+            if let Evt::Current { sid, .. } = &events[i] {
+                if seen_sids.iter().any(|s| s == sid) {
+                    keep[i] = false;
+                } else {
+                    seen_sids.push(sid.clone());
+                }
+            }
+        }
+        let events: Vec<Evt> = events
+            .into_iter()
+            .zip(keep)
+            .filter_map(|(e, k)| if k { Some(e) } else { None })
+            .collect();
         for evt in events {
             match evt {
                 Evt::EngineStatus { ok, text } => {
@@ -4383,15 +4729,26 @@ impl App {
                     model,
                     directory,
                 } => {
+                    // The worker allocates a session on the fly for a prompt
+                    // sent from the launch screen: keep the pending busy state
+                    // until the first Current snapshot arrives.
+                    let keep_busy = self.pending_dispatch_session && self.busy;
+                    self.pending_dispatch_session = false;
                     self.swap_draft(&sid, created);
                     self.current_sid = Some(sid.clone());
                     self.current_dir = directory;
                     self.add_tab(&sid);
                     self.turns.clear();
                     self._last_len = 0;
+                    self.last_msg_id = None;
+                    self.dispatch_guard_id = None;
                     self.auto_scroll_pending = true;
-                    self.busy = false;
+                    self.busy = keep_busy;
                     self.prev_busy = false;
+                    if !keep_busy {
+                        self.stopping = None;
+                        self.busy_since_ms = None;
+                    }
                     self.expanded_tools.clear();
                     self.expanded_reasoning.clear();
                     self.expanded_thoughts.clear();
@@ -4448,14 +4805,55 @@ impl App {
                     messages,
                     busy,
                 } => {
-                    if self.current_sid.as_deref() == Some(sid.as_str()) {
-                        let len = messages.len();
-                        if len != self._last_len {
-                            if self._last_len == 0 { self.auto_scroll_pending = true; }
-                            self._last_len = len;
+                    let last_id = messages
+                        .last()
+                        .and_then(|m| m.get("id"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    let same_chat = self.current_sid.as_deref() == Some(sid.as_str());
+                    // A snapshot computed before our prompt reached the worker
+                    // can arrive right after dispatch; flipping to idle on it
+                    // would prematurely flush the queue.
+                    let stale_idle = same_chat
+                        && !busy
+                        && self.busy
+                        && self.stopping.is_none()
+                        && self.dispatch_guard_id.is_some()
+                        && last_id == self.dispatch_guard_id;
+                    if std::env::var_os("DR1XXCODE_TEST_TRACE").is_some() && busy != self.busy {
+                        eprintln!(
+                            "[trace] Current busy={busy} (was {}) msgs={} stopping={} stale={stale_idle}",
+                            self.busy,
+                            messages.len(),
+                            self.stopping.is_some()
+                        );
+                    }
+                    if !stale_idle {
+                        if busy {
+                            self.dispatch_guard_id = None;
                         }
-                        self.busy = busy;
-                        self.turns = build_turns(&messages);
+                        if same_chat {
+                            let len = messages.len();
+                            if len != self._last_len {
+                                if self._last_len == 0 { self.auto_scroll_pending = true; }
+                                self._last_len = len;
+                            }
+                            if busy && !self.busy {
+                                self.busy_since_ms = Some(crate::warp::now_ms());
+                            }
+                            if !busy {
+                                self.busy_since_ms = None;
+                                if self.stopping.is_some() {
+                                    // The engine settled before our StopResult arrived.
+                                    self.stopping = None;
+                                    self.queue_paused = true;
+                                    self.prev_busy = false;
+                                }
+                            }
+                            self.busy = busy;
+                            self.last_msg_id = last_id;
+                            self.turns = build_turns(&messages);
+                        }
                     }
                 }
                 Evt::Context(data) => {
@@ -4610,7 +5008,7 @@ impl App {
                     } else {
                         self.show_toast(format!("{title} — {description}"));
                     }
-                    self.send(Cmd::RefreshWarp);
+                    self.send_refresh_warp();
                 }
                 Evt::ShieldDone {
                     title,
@@ -4633,7 +5031,7 @@ impl App {
                         if ok { "готово — " } else { "ошибка — " },
                         message
                     ));
-                    self.send(Cmd::RefreshWarp);
+                    self.send_refresh_warp();
                 }
                 Evt::WarpProgress { prefix, message } => {
                     let st = if prefix == "warp-direct-v2" {
@@ -4645,7 +5043,7 @@ impl App {
                     st.busy = true;
                 }
                 Evt::WarpPoke => {
-                    self.send(Cmd::RefreshWarp);
+                    self.send_refresh_warp();
                 }
                 Evt::Toast(msg) => {
                     if msg.starts_with("Не удалось отправить") || msg.starts_with("Не удалось создать чат")
@@ -4671,6 +5069,29 @@ impl App {
                         self.update_url = None;
                     }
                 }
+                Evt::StopResult { ok, message } => {
+                    self.finish_stop(ok, message);
+                }
+                Evt::Desktop {
+                    enabled,
+                    registered,
+                    text,
+                } => {
+                    self.desktop_enabled = enabled;
+                    self.desktop_registered = registered;
+                    self.desktop_text = text;
+                }
+                Evt::ImportDone { ok, sid, message } => {
+                    if ok {
+                        self.show_toast(message);
+                        if let Some(sid) = sid {
+                            self.nav_page = NavPage::Home;
+                            self.send(Cmd::SelectSession(sid));
+                        }
+                    } else {
+                        self.show_toast(format!("Импорт чата не удался: {message}"));
+                    }
+                }
                 Evt::UpdateProgress(pct) => {
                     self.update_downloading = Some(pct);
                 }
@@ -4691,38 +5112,41 @@ impl App {
 
     fn submit_prompt(&mut self) {
         let text = self.input.trim().to_string();
-        if (text.is_empty() && self.attachments.is_empty()) || self.busy {
+        if text.is_empty() && self.attachments.is_empty() {
             return;
         }
         if !self.engine_ok {
             self.show_toast("Движок ещё подключается. Черновик сохранён в окне.".into());
             return;
         }
-        let files: Vec<Value> = self
-            .attachments
-            .iter()
-            .map(|a| {
-                serde_json::json!({
-                    "uri": a.file.data_url,
-                    "name": a.file.name,
-                    "description": if a.file.is_image() { "Pasted image" } else { "Attached file" },
-                })
-            })
-            .collect();
-        self.work.departure = self.work.orbit.take().map(|rect| (Instant::now(), rect));
+        // While the model is working (or stopping), Enter / Send queues the
+        // message instead of ignoring it.
+        if self.busy || self.stopping.is_some() {
+            let files = prompt_files_from_attachments(&self.attachments);
+            let names: Vec<String> = self.attachments.iter().map(|a| a.file.name.clone()).collect();
+            self.queue_seq = self.queue_seq.wrapping_add(1);
+            let id = self.queue_seq;
+            self.queue.push(QueueItem {
+                id,
+                sid: self.current_sid.clone(),
+                text,
+                files,
+                names,
+            });
+            self.input.clear();
+            self.attachments.clear();
+            self.persist_drafts();
+            self.focus_composer = true;
+            self.play_sfx(crate::sound::Sfx::Send);
+            self.show_toast("Сообщение добавлено в очередь".to_string());
+            return;
+        }
+        let files = prompt_files_from_attachments(&self.attachments);
         self.input.clear();
         self.attachments.clear();
-        self.busy = true;
-        self.auto_scroll_pending = true;
-        self.focus_composer = true;
-        self.play_sfx(crate::sound::Sfx::Send);
-        let model = self.selected_model_value();
-        self.send(Cmd::SendPrompt {
-            sid: self.current_sid.clone(),
-            model,
-            text,
-            files,
-        });
+        self.persist_drafts();
+        self.queue_paused = false;
+        self.dispatch_prompt(text, files);
     }
 
     /// Build a composer attachment, creating a small preview texture for images.
@@ -4947,6 +5371,308 @@ impl App {
             NavPage::Agents => self.render_agents_page(ui),
             NavPage::Usage => self.render_usage_page(ui),
             NavPage::Skills => self.render_skills_page(ui),
+            NavPage::Desktop => self.render_desktop_page(ui),
+        }
+    }
+
+    fn render_desktop_page(&mut self, ui: &mut egui::Ui) {
+        let mut toggle: Option<bool> = None;
+        let mut clear_log = false;
+        let now = Instant::now();
+        if self
+            .desktop_log_at
+            .map(|t| now.duration_since(t) >= Duration::from_millis(1200))
+            .unwrap_or(true)
+        {
+            self.desktop_log_at = Some(now);
+            self.desktop_log = crate::desktop::read_log(80);
+        }
+        let state_color = if !self.desktop_enabled {
+            text_faint()
+        } else if self.desktop_registered {
+            success()
+        } else {
+            warning()
+        };
+        egui::ScrollArea::vertical()
+            .id_salt("drx_page_desktop")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let col_w = (ui.available_width() - 48.0).clamp(300.0, 860.0);
+                let x_off = ((ui.available_width() - col_w) * 0.5).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(x_off);
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        ui.spacing_mut().item_spacing.y = 12.0;
+                        ui.add_space(18.0);
+                        nav_page_header(
+                            ui,
+                            col_w,
+                            "Рабочий стол и интернет",
+                            "Нейросеть видит экран, двигает мышью, кликает, печатает, открывает приложения, ищет в интернете и читает страницы — как в Codex",
+                        );
+                        ui.add_space(2.0);
+
+                        // ---- Main status card ----
+                        egui::Frame::NONE
+                            .fill(card())
+                            .stroke(Stroke::new(1.0, border()))
+                            .corner_radius(14)
+                            .inner_margin(egui::Margin::symmetric(18, 16))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (dot, _) =
+                                        ui.allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
+                                    ui.painter().circle_filled(dot.center(), 4.5, state_color);
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(if self.desktop_enabled {
+                                            "Доступ к рабочему столу включён"
+                                        } else {
+                                            "Доступ к рабочему столу выключен"
+                                        })
+                                        .size(14.5)
+                                        .strong()
+                                        .color(text_strong()),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let label = if self.desktop_enabled {
+                                            "Выключить"
+                                        } else {
+                                            "Включить"
+                                        };
+                                        let btn = if self.desktop_enabled {
+                                            egui::Button::new(
+                                                RichText::new(label)
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(text_strong()),
+                                            )
+                                            .fill(card2())
+                                            .stroke(Stroke::new(1.0, border()))
+                                            .corner_radius(8)
+                                        } else {
+                                            egui::Button::new(
+                                                RichText::new(label)
+                                                    .size(12.5)
+                                                    .strong()
+                                                    .color(on_accent()),
+                                            )
+                                            .fill(accent())
+                                            .stroke(Stroke::NONE)
+                                            .corner_radius(8)
+                                        };
+                                        if ui.add(btn).clicked() {
+                                            if self.desktop_enabled {
+                                                toggle = Some(false);
+                                                self.desktop_confirm = false;
+                                            } else {
+                                                self.desktop_confirm = true;
+                                            }
+                                        }
+                                    });
+                                });
+                                ui.add_space(6.0);
+                                let status = if !self.desktop_enabled {
+                                    "Модель не видит экран и не управляет вводом.".to_string()
+                                } else if self.desktop_registered {
+                                    format!(
+                                        "MCP-сервер desktop-control подключён · {}",
+                                        self.desktop_text
+                                    )
+                                } else {
+                                    format!("Ожидание движка · {}", self.desktop_text)
+                                };
+                                ui.label(RichText::new(status).size(12.5).color(text_muted()));
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Инструменты: снимок экрана, движение и клики мышью, перетаскивание, прокрутка, ввод текста (включая кириллицу), горячие клавиши, буфер обмена, список окон и фокус, запуск приложений, поиск в интернете (web_search) и чтение страниц и API (web_fetch).")
+                                        .size(12.0)
+                                        .color(text_faint()),
+                                );
+                            });
+
+                        // ---- Confirmation before enabling ----
+                        if self.desktop_confirm && !self.desktop_enabled {
+                            egui::Frame::NONE
+                                .fill(mix(card(), warning(), 0.10))
+                                .stroke(Stroke::new(1.0, mix(border(), warning(), 0.5)))
+                                .corner_radius(14)
+                                .inner_margin(egui::Margin::symmetric(18, 14))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Подтвердите доступ")
+                                            .size(13.5)
+                                            .strong()
+                                            .color(text_strong()),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new("Модель сможет видеть изображение экрана, двигать курсор, нажимать кнопки, печатать, читать и менять буфер обмена и запускать приложения на этом компьютере. Каждое действие записывается в журнал. Включайте, только если понимаете, что делает выбранная модель.")
+                                            .size(12.5)
+                                            .color(text_muted()),
+                                    );
+                                    ui.add_space(10.0);
+                                    ui.horizontal(|ui| {
+                                        let on = egui::Button::new(
+                                            RichText::new("Включить доступ")
+                                                .size(12.5)
+                                                .strong()
+                                                .color(on_accent()),
+                                        )
+                                        .fill(accent())
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(8);
+                                        if ui.add(on).clicked() {
+                                            toggle = Some(true);
+                                            self.desktop_confirm = false;
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("Отмена").size(12.5),
+                                                )
+                                                .corner_radius(8),
+                                            )
+                                            .clicked()
+                                        {
+                                            self.desktop_confirm = false;
+                                        }
+                                    });
+                                });
+                        }
+
+                        // ---- How to use ----
+                        egui::Frame::NONE
+                            .fill(card())
+                            .stroke(Stroke::new(1.0, border()))
+                            .corner_radius(14)
+                            .inner_margin(egui::Margin::symmetric(18, 14))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Как пользоваться")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(text_strong()),
+                                );
+                                ui.add_space(6.0);
+                                for (i, tip) in [
+                                    "Просто попросите в чате: «посмотри, что у меня на экране», «открой калькулятор и посчитай 128×47», «заполни форму на сайте».",
+                                    "Модель сама вызывает desktop_control_computer_* (снимок экрана → действие → проверка результата), а для интернета — web_search и web_fetch (поиск и чтение страниц без ограничений движка). Ничего настраивать в opencode.json не нужно — сервер подключается к движку во время работы.",
+                                    "Работает, пока DR1XXCode запущен. Выключите переключатель — движок сразу отключит инструменты, и модель больше не сможет управлять компьютером.",
+                                ]
+                                .iter()
+                                .enumerate()
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{}.", i + 1))
+                                                .size(12.5)
+                                                .strong()
+                                                .color(accent()),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(*tip).size(12.5).color(text_muted()),
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
+                                }
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Настройка: {}/desktop-control.json · журнал: {}/desktop-control.log",
+                                        data_dir_display(),
+                                        data_dir_display()
+                                    ))
+                                    .size(11.5)
+                                    .color(text_faint()),
+                                );
+                            });
+
+                        // ---- Activity log ----
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Журнал действий")
+                                    .size(13.5)
+                                    .strong()
+                                    .color(text_strong()),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("новые сверху").size(11.5).color(text_faint()));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Очистить").size(11.5))
+                                            .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    clear_log = true;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("Обновить").size(11.5))
+                                            .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    self.desktop_log = crate::desktop::read_log(80);
+                                    self.desktop_log_at = Some(Instant::now());
+                                }
+                            });
+                        });
+                        egui::Frame::NONE
+                            .fill(card())
+                            .stroke(Stroke::new(1.0, border()))
+                            .corner_radius(14)
+                            .inner_margin(egui::Margin::symmetric(16, 12))
+                            .show(ui, |ui| {
+                                ui.set_width((col_w - 34.0).max(200.0));
+                                if self.desktop_log.is_empty() {
+                                    ui.label(
+                                        RichText::new("Пока пусто — здесь появятся действия модели на рабочем столе.")
+                                            .size(12.0)
+                                            .color(text_faint()),
+                                    );
+                                } else {
+                                    for line in self.desktop_log.iter().rev().take(60) {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(line)
+                                                    .size(11.0)
+                                                    .color(text_muted())
+                                                    .monospace(),
+                                            )
+                                            .wrap(),
+                                        );
+                                    }
+                                }
+                            });
+                        ui.add_space(18.0);
+                    });
+                });
+            });
+        if clear_log {
+            crate::desktop::clear_log();
+            self.desktop_log.clear();
+            self.desktop_log_at = Some(Instant::now());
+        }
+        if let Some(v) = toggle {
+            self.desktop_enabled = v;
+            self.desktop_registered = false;
+            self.desktop_text = if v {
+                "подключение…".to_string()
+            } else {
+                "выключен".to_string()
+            };
+            self.desktop_confirm = false;
+            crate::desktop::set_enabled(v);
+            self.send(Cmd::DesktopSetEnabled(v));
+            self.play_sfx(crate::sound::Sfx::Toggle);
         }
     }
 
@@ -5828,6 +6554,9 @@ impl App {
         let anim_t = self.turn_anim_start.elapsed().as_secs_f32();
         let motion_on = self.motion_enabled();
         let anim_new = self.turn_anim_new;
+        let now_ms = crate::warp::now_ms() as f64;
+        let stopping = self.stopping.is_some();
+        let busy_since_ms = self.busy_since_ms;
         let output = scroll.show(ui, |ui| {
             let full_w = ui.available_width();
             let col_w = full_w.min(Self::CHAT_COLUMN);
@@ -5854,17 +6583,35 @@ impl App {
                         } else {
                             1.0
                         };
-                        self.render_turn(ui, turn, e);
+                        let live = busy && ti + 1 == total;
+                        self.render_turn(ui, turn, e, live, now_ms);
                     }
                     if cascading {
                         ui.ctx().request_repaint_after(Duration::from_millis(16));
                     }
                     if busy {
+                        let elapsed = {
+                            let turn_start = turns
+                                .last()
+                                .map(|t| t.created)
+                                .filter(|c| *c > 0.0 && now_ms > *c && now_ms - *c < 86_400_000.0)
+                                .or_else(|| busy_since_ms.map(|v| v as f64));
+                            turn_start
+                                .map(|s| fmt_duration_ms(now_ms - s))
+                                .unwrap_or_default()
+                        };
                         ui.horizontal(|ui| {
                             if motion_on {
                                 ui.add(egui::Spinner::new().size(12.).color(accent()));
                             }
-                            ui.label(RichText::new("Модель работает…").size(12.5).color(text_faint()));
+                            let label = if stopping {
+                                "Останавливаю…".to_string()
+                            } else if elapsed.is_empty() {
+                                "Модель работает…".to_string()
+                            } else {
+                                format!("Модель работает… {elapsed}")
+                            };
+                            ui.label(RichText::new(label).size(12.5).color(text_faint()));
                         });
                     }
                     ui.add_space(28.0);
@@ -5897,19 +6644,19 @@ impl App {
         }
     }
 
-    fn render_turn(&mut self, ui: &mut egui::Ui, turn: &Turn, enter: f32) {
+    fn render_turn(&mut self, ui: &mut egui::Ui, turn: &Turn, enter: f32, live: bool, now_ms: f64) {
         if enter >= 0.999 {
-            self.render_turn_body(ui, turn);
+            self.render_turn_body(ui, turn, live, now_ms);
         } else {
             // Keep the scroll anchor fixed as text arrives.
             ui.scope(|ui| {
                 ui.set_opacity(0.2 + 0.8 * enter);
-                self.render_turn_body(ui, turn);
+                self.render_turn_body(ui, turn, live, now_ms);
             });
         }
     }
 
-    fn render_turn_body(&mut self, ui: &mut egui::Ui, turn: &Turn) {
+    fn render_turn_body(&mut self, ui: &mut egui::Ui, turn: &Turn, live: bool, now_ms: f64) {
         let width = ui.available_width().max(200.0);
         // User bubble, right-aligned, radius 14/14/4/14, padding 9x13.
         if !turn.user.is_empty() || !turn.user_files.is_empty() {
@@ -6013,7 +6760,7 @@ impl App {
         if !turn.tools.is_empty() {
             let key = format!("t:{}", turn.key);
             let open = self.expanded_tools.contains(&key);
-            if transcript::activity(ui, width, &turn.tools, open) {
+            if transcript::activity(ui, width, &turn.tools, open, live, now_ms) {
                 if open {
                     self.expanded_tools.remove(&key);
                 } else {
@@ -6031,7 +6778,7 @@ impl App {
                                 if let Some(part) = turn.reasoning.get(*ri) {
                                     let tkey = format!("tt:{}:{}", turn.key, bi);
                                     let topen = self.expanded_thoughts.contains(&tkey);
-                                    if rune_thought(ui, part, topen) {
+                                    if rune_thought(ui, part, topen, live, now_ms) {
                                         if topen {
                                             self.expanded_thoughts.remove(&tkey);
                                         } else {
@@ -6063,7 +6810,7 @@ impl App {
             let key = format!("r:{}", turn.key);
             let open = self.expanded_reasoning.contains(&key);
             let refs: Vec<&ReasoningView> = turn.reasoning.iter().collect();
-            let dur = reasoning_duration(&refs);
+            let dur = reasoning_duration(&refs, live, now_ms);
             if rune_reason_row(ui, width, &dur) {
                 if open {
                     self.expanded_reasoning.remove(&key);
@@ -6076,7 +6823,7 @@ impl App {
                     for (ri, part) in turn.reasoning.iter().enumerate() {
                         let tkey = format!("rt:{}:{}", turn.key, ri);
                         let topen = self.expanded_thoughts.contains(&tkey);
-                        if rune_thought(ui, part, topen) {
+                        if rune_thought(ui, part, topen, live, now_ms) {
                             if topen {
                                 self.expanded_thoughts.remove(&tkey);
                             } else {
@@ -6514,7 +7261,12 @@ impl App {
         let mut auto_jb_toggle_clicked = false;
         let mut auto_jb_edit_clicked = false;
         let mut egress_action: Option<EgressAction> = None;
-        let can_send = (!self.input.trim().is_empty() || !self.attachments.is_empty()) && !self.busy;
+        let mut queue_remove: Option<usize> = None;
+        let mut queue_edit: Option<usize> = None;
+        let mut queue_resume = false;
+        let has_content = !self.input.trim().is_empty() || !self.attachments.is_empty();
+        let can_send = has_content && !self.busy;
+        let can_queue = has_content && self.busy;
 
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -6541,6 +7293,76 @@ impl App {
                     })
                     .show(ui, |ui| {
                         ui.set_width((col_w - 34.0).max(180.0));
+                        // ---------- Message queue strip
+                        if !self.queue.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(format!("Очередь · {}", self.queue.len()))
+                                        .size(11.5)
+                                        .color(text_faint()),
+                                );
+                                if self.queue_paused {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Продолжить").size(11.5).color(accent()),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_text("Отправить очередь после текущего ответа")
+                                        .clicked()
+                                    {
+                                        queue_resume = true;
+                                    }
+                                } else if self.busy {
+                                    ui.label(
+                                        RichText::new("отправятся по очереди")
+                                            .size(11.5)
+                                            .color(text_faint()),
+                                    );
+                                }
+                            });
+                            ui.add_space(4.0);
+                            for (i, item) in self.queue.iter().enumerate() {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(2.0);
+                                    let mut preview = item.text.replace('\n', " ");
+                                    if preview.trim().is_empty() && !item.names.is_empty() {
+                                        preview = item.names.join(", ");
+                                    }
+                                    if preview.chars().count() > 110 {
+                                        preview = format!(
+                                            "{}…",
+                                            preview.chars().take(109).collect::<String>()
+                                        );
+                                    }
+                                    if !item.names.is_empty() {
+                                        preview.push_str(&format!("  [{}]", item.names.join(", ")));
+                                    }
+                                    let text_w = (ui.available_width() - 58.0).max(60.0);
+                                    ui.add_sized(
+                                        [text_w, 22.0],
+                                        egui::Label::new(
+                                            RichText::new(preview).size(12.5).color(text_muted()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if icon_button(ui, Icon::Edit, text_faint(), 24.0, hover_overlay())
+                                        .on_hover_text("Изменить")
+                                        .clicked()
+                                    {
+                                        queue_edit = Some(i);
+                                    }
+                                    if icon_button(ui, Icon::Close, text_faint(), 24.0, hover_overlay())
+                                        .on_hover_text("Убрать из очереди")
+                                        .clicked()
+                                    {
+                                        queue_remove = Some(i);
+                                    }
+                                });
+                            }
+                            ui.add_space(6.0);
+                        }
                         // ---------- Attachments strip (pasted images / dropped files)
                         if !self.attachments.is_empty() {
                             let mut remove_at: Option<usize> = None;
@@ -6739,7 +7561,7 @@ impl App {
                             {
                                 egress_action = Some(act);
                             }
-                            // Send / Stop (right aligned)
+                            // Send / Stop + queue (right aligned)
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let (rect, resp) =
                                     ui.allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
@@ -6792,6 +7614,34 @@ impl App {
                                         submit_clicked = true;
                                     }
                                 }
+                                if self.busy && can_queue {
+                                    let (qrect, qresp) = ui
+                                        .allocate_exact_size(egui::vec2(32.0, 32.0), Sense::click());
+                                    let qhov = qresp.hovered();
+                                    let qp = ui.painter();
+                                    qp.rect_filled(
+                                        qrect,
+                                        8.0,
+                                        if qhov {
+                                            mix(card2(), accent(), 0.30)
+                                        } else {
+                                            mix(bg(), text_strong(), 0.08)
+                                        },
+                                    );
+                                    paint_icon(
+                                        qp,
+                                        qrect.center(),
+                                        Icon::ArrowUp,
+                                        if qhov { accent() } else { text_strong() },
+                                    );
+                                    if qresp
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text("В очередь (Enter) — отправится после ответа")
+                                        .clicked()
+                                    {
+                                        submit_clicked = true;
+                                    }
+                                }
                             });
                         });
                     });
@@ -6817,7 +7667,7 @@ impl App {
                 EgressAction::Open => {
                     self.warp_open = true;
                     self.play_sfx(crate::sound::Sfx::Open);
-                    self.send(Cmd::RefreshWarp);
+                    self.send_refresh_warp();
                 }
                 EgressAction::ToggleReveal => {
                     self.egress_reveal = !self.egress_reveal;
@@ -6959,8 +7809,52 @@ impl App {
             }
             ctx.request_repaint();
         }
+        if queue_resume {
+            self.queue_paused = false;
+            self.play_sfx(crate::sound::Sfx::Toggle);
+        }
+        if let Some(i) = queue_remove {
+            if i < self.queue.len() {
+                self.queue.remove(i);
+                self.play_sfx(crate::sound::Sfx::Click);
+            }
+        }
+        if let Some(i) = queue_edit {
+            if i < self.queue.len() {
+                let item = self.queue.remove(i);
+                let cur_files = prompt_files_from_attachments(&self.attachments);
+                let cur_names: Vec<String> =
+                    self.attachments.iter().map(|a| a.file.name.clone()).collect();
+                let cur_text = std::mem::take(&mut self.input);
+                self.attachments.clear();
+                self.input = item.text;
+                self.attachments = item
+                    .files
+                    .iter()
+                    .filter_map(|f| attachment_from_file_value(self.egui_ctx.as_ref(), f))
+                    .collect();
+                if !cur_text.trim().is_empty() || !cur_files.is_empty() {
+                    self.queue_seq = self.queue_seq.wrapping_add(1);
+                    let id = self.queue_seq;
+                    let pos = i.min(self.queue.len());
+                    self.queue.insert(
+                        pos,
+                        QueueItem {
+                            id,
+                            sid: item.sid,
+                            text: cur_text,
+                            files: cur_files,
+                            names: cur_names,
+                        },
+                    );
+                }
+                self.focus_composer = true;
+                self.persist_drafts();
+                self.play_sfx(crate::sound::Sfx::Click);
+            }
+        }
         if submit_clicked
-            || (send_now && (!self.input.trim().is_empty() || !self.attachments.is_empty()) && !self.busy)
+            || (send_now && (!self.input.trim().is_empty() || !self.attachments.is_empty()))
         {
             self.submit_prompt();
         }
@@ -6985,7 +7879,7 @@ impl App {
             ui.ctx().request_repaint();
         }
         if stop_clicked {
-            self.send(Cmd::StopSession);
+            self.request_stop();
         }
     }
 
@@ -9805,7 +10699,7 @@ fn provider_field(
     }
 
     fn test_connection_shield(&mut self) {
-        self.send(Cmd::RefreshWarp);
+        self.send_refresh_warp();
         let msg = match self.shield_card {
             0 => {
                 let st = &self.shield.xvpn;
@@ -9876,7 +10770,7 @@ fn provider_field(
             return;
         }
         if self.selected_shield_connected() {
-            self.send(Cmd::RefreshWarp);
+            self.send_refresh_warp();
             let name = match self.shield_card {
                 0 => "X-VPN",
                 1 => "NoDramaVPN",
@@ -10631,7 +11525,7 @@ fn provider_field(
             if ref_resp.hovered() { accent_hover() } else { accent() },
         );
         if ref_resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            self.send(Cmd::RefreshWarp);
+            self.send_refresh_warp();
         }
     }
 
@@ -11286,7 +12180,7 @@ fn provider_field(
             self.send(Cmd::WarpV2Cancel);
         }
         if do_refresh {
-            self.send(Cmd::RefreshWarp);
+            self.send_refresh_warp();
         }
         if do_auto {
             self.select_shield_card(3);
@@ -11384,7 +12278,7 @@ fn provider_field(
                 }
             });
         if do_refresh {
-            self.send(Cmd::RefreshWarp);
+            self.send_refresh_warp();
         }
         ui.add_space(10.0);
         ui.horizontal_top(|ui| {
@@ -11458,7 +12352,7 @@ fn provider_field(
                 }
             });
         if do_refresh {
-            self.send(Cmd::RefreshWarp);
+            self.send_refresh_warp();
         }
     }
 
@@ -11894,7 +12788,7 @@ fn provider_field(
                         self.send(Cmd::WarpV2Disconnect);
                     }
                     if ui.button(RichText::new("Обновить").size(12.8)).clicked() {
-                        self.send(Cmd::RefreshWarp);
+                        self.send_refresh_warp();
                     }
                 });
 
@@ -16054,6 +16948,12 @@ impl App {
                 Icon::Sparkles,
             ),
             (
+                PalAct::Page(NavPage::Desktop),
+                "Рабочий стол и интернет",
+                "Доступ модели к экрану, вводу и сети".to_string(),
+                Icon::Monitor,
+            ),
+            (
                 PalAct::Appearance,
                 "Оформление",
                 format!("{} · Темы и Новый год", cur_theme),
@@ -16471,7 +17371,7 @@ impl App {
                 PalAct::Warp => {
                     self.warp_open = true;
                     self.play_sfx(crate::sound::Sfx::Open);
-                    self.send(Cmd::RefreshWarp);
+                    self.send_refresh_warp();
                 }
                 PalAct::StarSettings => {
                     self.star_tab = 0;
@@ -16877,19 +17777,72 @@ fn stats_breakdown_tip(st: &UsageStats) -> String {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.ensure_frameless();
+        self.egui_ctx = Some(ui.ctx().clone());
         self.drain_events();
+        // Automation hooks used by isolated integration checks; inert unless
+        // the DR1XXCODE_TEST_* variables are explicitly set.
+        if !self.test_prompt_sent && self.engine_ok && !self.busy && !self.turns.is_empty() {
+            if let Ok(prompt) = std::env::var("DR1XXCODE_TEST_PROMPT") {
+                if !prompt.is_empty() {
+                    self.test_prompt_sent = true;
+                    self.dispatch_prompt(prompt, Vec::new());
+                }
+            }
+        }
+        if self.busy && !self.test_queue_added {
+            if let Ok(q) = std::env::var("DR1XXCODE_TEST_QUEUE") {
+                if !q.is_empty() {
+                    self.test_queue_added = true;
+                    self.queue_seq = self.queue_seq.wrapping_add(1);
+                    let id = self.queue_seq;
+                    self.queue.push(QueueItem {
+                        id,
+                        sid: self.current_sid.clone(),
+                        text: q,
+                        files: Vec::new(),
+                        names: Vec::new(),
+                    });
+                }
+            }
+        }
+        if self.busy && self.stopping.is_none() {
+            if let Ok(ms) = std::env::var("DR1XXCODE_TEST_STOP_MS") {
+                if let Ok(ms) = ms.parse::<u64>() {
+                    if let Some(since) = self.busy_since_ms {
+                        if crate::warp::now_ms().saturating_sub(since) >= ms {
+                            self.request_stop();
+                        }
+                    }
+                }
+            }
+        }
+        // Stop watchdog: if the urgent interrupt did not confirm within 7 s,
+        // unlock the UI anyway instead of leaving the Stop button dead.
+        if let Some(t) = self.stopping {
+            if t.elapsed() > Duration::from_secs(7) {
+                self.finish_stop(false, "движок не ответил — остановка сброшена в интерфейсе".to_string());
+            }
+        }
+        // Auto-send the next queued message after a natural completion.
+        self.flush_queue_if_idle();
         let now = Instant::now();
+        // Debounced draft autosave: text and (within budget) attachments are
+        // written on every pause in typing and always in on_exit.
+        let sig = self.draft_sig();
+        if sig != self.drafts_sig && self.last_drafts_save.elapsed() >= Duration::from_millis(700) {
+            self.persist_drafts();
+        }
         if now.duration_since(self.last_refresh) >= Duration::from_millis(750) {
             self.last_refresh = now;
             if self.work.preview.is_none() {
                 self.sync_season();
             }
             self.work.reduced_motion = self.prefs.motion_respect && workspace::reduced_motion();
-            self.send(Cmd::Refresh);
+            self.send_refresh();
         }
         if now.duration_since(self.last_warp_refresh) >= Duration::from_millis(1400) {
             self.last_warp_refresh = now;
-            self.send(Cmd::RefreshWarp);
+            self.send_refresh_warp();
         }
         if let Some((_, at)) = &self.toast {
             if at.elapsed() > Duration::from_secs(6) {
@@ -17189,6 +18142,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_drafts();
         let _ = self.backend.tx.send(Cmd::Shutdown);
         // Give the worker a moment to stop our wireproxy tunnels and restore
         // the engine egress route we replaced.
